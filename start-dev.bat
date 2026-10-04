@@ -5,7 +5,6 @@ setlocal enabledelayedexpansion
 set "SCRIPT_DIR=%~dp0"
 set "PROJECT_DIR=%SCRIPT_DIR%"
 set "ROOT_NODE_MODULES=%PROJECT_DIR%node_modules"
-set "NODE_DIST_MAIN=%PROJECT_DIR%node-service\dist\main.js"
 set "START_PATH=/customer/home"
 set "APP_PORT=3375"
 set "APP_HOST=127.0.0.1"
@@ -23,6 +22,13 @@ if errorlevel 1 (
     exit /b 1
 )
 
+REM Prefer portable Node early (ensure-node-dist / wait-and-start / nested tools)
+if exist "%PROJECT_DIR%portable\node\node.exe" (
+    set "PATH=%PROJECT_DIR%portable\node;%PATH%"
+    set "NODE_EXECUTABLE=%PROJECT_DIR%portable\node\node.exe"
+    set "NODE_BINARY=%PROJECT_DIR%portable\node\node.exe"
+)
+
 if not exist "%ROOT_NODE_MODULES%" (
     echo [1/4] Installing dependencies ^(pnpm install^)...
     call pnpm install
@@ -35,16 +41,14 @@ if not exist "%ROOT_NODE_MODULES%" (
     echo [1/4] Root dependencies OK
 )
 
-if not exist "%NODE_DIST_MAIN%" (
-    echo [2/4] Building node-service ^(dist/main.js missing^)...
-    call pnpm run build:node
-    if errorlevel 1 (
-        echo node-service build failed
-        pause
-        exit /b 1
-    )
-) else (
-    echo [2/4] node-service dist OK
+REM Tauri 开发跑的是 node-service/dist，不是 nest --watch。
+REM 源码比 dist 新（或缺失）时自动 pnpm run build:node；FORCE_NODE_BUILD=1 强制编；SKIP_NODE_BUILD=1 跳过。
+echo [2/4] Checking node-service dist ^(vs src^)...
+call node "%PROJECT_DIR%scripts\ensure-node-service-dist.mjs"
+if errorlevel 1 (
+    echo node-service dist check/build failed
+    pause
+    exit /b 1
 )
 
 echo [3/4] Cleaning leftover processes...
@@ -60,13 +64,6 @@ ping 127.0.0.1 -n 3 >nul
 taskkill /F /IM vertax.exe >nul 2>&1
 for /f "tokens=5" %%a in ('netstat -ano ^| findstr :3375 ^| findstr LISTENING 2^>nul') do (
     taskkill /F /PID %%a >nul 2>&1
-)
-
-REM Prefer portable Node for wait-and-start / nested node tools (壳层 spawn Nest 另走 get_node_path)
-if exist "%PROJECT_DIR%portable\node\node.exe" (
-    set "PATH=%PROJECT_DIR%portable\node;%PATH%"
-    set "NODE_EXECUTABLE=%PROJECT_DIR%portable\node\node.exe"
-    set "NODE_BINARY=%PROJECT_DIR%portable\node\node.exe"
 )
 
 echo [4/4] Starting Vite + Tauri ^(壳层拉起 Redis / Nest :18900 / queue worker^)...

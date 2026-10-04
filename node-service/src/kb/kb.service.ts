@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { and, desc, eq, inArray, like, or, sql } from 'drizzle-orm';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -9,6 +9,7 @@ import { getDataDir } from '../common/paths.js';
 import { getDb, getSqlite, schema } from '../db/index.js';
 import { JobsService } from '../queue/jobs.service.js';
 import { JOB_NAMES } from '../queue/queue.constants.js';
+import { extractEvidencesForDocument } from './evidence-extractor.js';
 import { mapChunk, mapDocument, mapEvidence, mapGroup } from './kb.mapper.js';
 import { RagService } from './rag.service.js';
 import { RemoteParserClient } from './remote-parser.client.js';
@@ -33,6 +34,8 @@ const DEFAULT_DOC_STATUS = {
 
 @Injectable()
 export class KbService {
+  private readonly logger = new Logger(KbService.name);
+
   constructor(
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(RemoteParserClient) private readonly parser: RemoteParserClient,
@@ -569,49 +572,50 @@ export class KbService {
   async handleEvidenceJob(documentId: string) {
     const db = getDb();
     const doc = db.select().from(schema.kbDocuments).where(eq(schema.kbDocuments.id, documentId)).get();
-    if (!doc) return { skipped: true };
-    // Python：queued/extracting → ready（无 finished/processing）
+    if (!doc) return { skipped: true, reason: 'document_not_found' };
+
     db.update(schema.kbDocuments)
-      .set({ evidenceStatus: 'extracting', updatedAt: nowIso() })
+      .set({ evidenceStatus: 'extracting', evidenceError: null, updatedAt: nowIso() })
       .where(eq(schema.kbDocuments.id, documentId))
       .run();
-    const chunks = db
-      .select()
-      .from(schema.kbChunks)
-      .where(eq(schema.kbChunks.documentId, documentId))
-      .limit(3)
-      .all();
-    let count = 0;
-    for (const chunk of chunks) {
-      const id = randomUUID();
-      const now = nowIso();
-      db.insert(schema.evidence)
-        .values({
-          id,
-          title: doc.title.slice(0, 120),
-          content: chunk.content.slice(0, 4000),
-          type: 'fact',
-          sourceLocator: toJson({ kbDocumentId: documentId, chunkId: chunk.id }),
-          chunkId: chunk.id,
-          tags: '[]',
-          metadata: '{}',
-          status: 'active',
-          createdAt: now,
-          updatedAt: now,
+
+    try {
+      const result = await extractEvidencesForDocument(documentId);
+      if (result.skipped_reason === 'document_deleted_before_insert') {
+        return { skipped: true, reason: result.skipped_reason };
+      }
+      const latest = db.select().from(schema.kbDocuments).where(eq(schema.kbDocuments.id, documentId)).get();
+      if (!latest) return { skipped: true, reason: 'document_not_found' };
+
+      db.update(schema.kbDocuments)
+        .set({
+          evidenceStatus: 'ready',
+          evidenceError: null,
+          evidenceCount: result.inserted,
+          evidenceExtractedAt: nowIso(),
+          updatedAt: nowIso(),
         })
+        .where(eq(schema.kbDocuments.id, documentId))
         .run();
-      count += 1;
+      return {
+        success: true,
+        evidenceCount: result.inserted,
+        byType: result.by_type,
+        skipped_reason: result.skipped_reason,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(`evidence extract failed ${documentId}: ${message}`);
+      db.update(schema.kbDocuments)
+        .set({
+          evidenceStatus: 'failed',
+          evidenceError: message.slice(0, 2000),
+          updatedAt: nowIso(),
+        })
+        .where(eq(schema.kbDocuments.id, documentId))
+        .run();
+      return { success: false, error: message };
     }
-    db.update(schema.kbDocuments)
-      .set({
-        evidenceStatus: 'ready',
-        evidenceCount: count,
-        evidenceExtractedAt: nowIso(),
-        updatedAt: nowIso(),
-      })
-      .where(eq(schema.kbDocuments.id, documentId))
-      .run();
-    return { success: true, evidenceCount: count };
   }
 
   async extractEvidence(body: { document_id?: string; document_ids?: string[] }) {

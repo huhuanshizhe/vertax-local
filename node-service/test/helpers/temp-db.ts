@@ -1,16 +1,18 @@
 import { eq } from 'drizzle-orm';
-import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, dirname } from 'node:path';
 import { closeDb, getDb, schema } from '../../src/db/index.js';
 import { runMigrations } from '../../src/db/migrate.js';
-import { resolveSqlitePath, toSqliteDatabaseUrl } from '../../src/db/sqlite-path.js';
+import { parseSqliteDatabaseUrl, resolveSqlitePath, toSqliteDatabaseUrl } from '../../src/db/sqlite-path.js';
 import { nowIso } from '../../src/common/json.js';
 
 export type TempDbHandle = {
   dir: string;
   dbPath: string;
   databaseUrl: string;
+  /** When true, cleanupTempDb must not delete the directory (stack orchestrator owns lifecycle). */
+  shared?: boolean;
 };
 
 /** Resolve repo root (parent of node-service) for VERTAX_APP_ROOT / workspace. */
@@ -48,12 +50,39 @@ export function hasLlmApiKey(): boolean {
   return Boolean((process.env.OPENAI_API_KEY || process.env.LLM_API_KEY || '').trim());
 }
 
+export function isStackDbMode(): boolean {
+  const flag = (process.env.VERTAX_STACK_DB || '').trim().toLowerCase();
+  if (flag === '1' || flag === 'true' || flag === 'yes') return true;
+  return Boolean((process.env.VERTAX_STACK_DATABASE_URL || '').trim());
+}
+
 /**
- * Fresh migrated SQLite for unit tests.
- * Points `DATABASE_URL=sqlite:///<abs-temp>/vertax.db`（与生产同一解析路径），
- * 并设 VERTAX_DATA_DIR / VERTAX_APP_ROOT（upload、workspace 等）。
+ * Fresh migrated SQLite for unit tests — or attach shared stack DB when VERTAX_STACK_DB=1 /
+ * VERTAX_STACK_DATABASE_URL is set (orchestrator owns the directory lifecycle).
  */
 export function prepareTempDb(prefix = 'vertax-unit-'): TempDbHandle {
+  const stackUrl = (process.env.VERTAX_STACK_DATABASE_URL || '').trim();
+  const stackMode = isStackDbMode();
+
+  if (stackMode && (stackUrl || process.env.DATABASE_URL)) {
+    const databaseUrl = stackUrl || String(process.env.DATABASE_URL);
+    process.env.DATABASE_URL = databaseUrl;
+    const resolved =
+      parseSqliteDatabaseUrl(databaseUrl) || join(process.env.VERTAX_DATA_DIR || tmpdir(), 'vertax.db');
+    process.env.VERTAX_DATA_DIR = process.env.VERTAX_DATA_DIR || dirname(resolved);
+    process.env.VERTAX_APP_ROOT = process.env.VERTAX_APP_ROOT || resolveRepoRoot();
+    closeDb();
+    mkdirSync(dirname(resolved), { recursive: true });
+    runMigrations(resolved);
+    closeDb();
+    return {
+      dir: process.env.VERTAX_DATA_DIR!,
+      dbPath: resolved,
+      databaseUrl,
+      shared: true,
+    };
+  }
+
   const dir = mkdtempSync(join(tmpdir(), prefix));
   const dbPath = join(dir, 'vertax.db');
   const databaseUrl = toSqliteDatabaseUrl(dbPath);
@@ -61,15 +90,20 @@ export function prepareTempDb(prefix = 'vertax-unit-'): TempDbHandle {
   process.env.VERTAX_DATA_DIR = dir;
   process.env.VERTAX_APP_ROOT = resolveRepoRoot();
   closeDb();
-  // 走 resolveSqlitePath，确认 DATABASE_URL 生效
   const resolved = resolveSqlitePath();
   runMigrations(resolved);
   closeDb();
-  return { dir, dbPath: resolved, databaseUrl };
+  return { dir, dbPath: resolved, databaseUrl, shared: false };
 }
 
 export function cleanupTempDb(handle: TempDbHandle | null | undefined): void {
   closeDb();
+  if (handle?.shared || isStackDbMode()) {
+    // Restore stack env if a test temporarily overwrote it
+    const stackUrl = (process.env.VERTAX_STACK_DATABASE_URL || '').trim();
+    if (stackUrl) process.env.DATABASE_URL = stackUrl;
+    return;
+  }
   if (handle?.dir) {
     try {
       rmSync(handle.dir, { recursive: true, force: true });

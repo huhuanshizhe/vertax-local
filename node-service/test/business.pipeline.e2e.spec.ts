@@ -178,22 +178,29 @@ describe('business pipeline e2e (queue + worker)', () => {
           const cur = await request(server).get('/api/company-profile/current');
           return cur.status === 200 && cur.body.isAnalyzing === false && Boolean(cur.body.lastAnalyzedAt);
         },
-        { timeoutMs: 120_000, intervalMs: 1_500, label: 'company profile analyzed' },
+        { timeoutMs: 300_000, intervalMs: 2_000, label: 'company profile analyzed' },
       );
 
-      const saved = await request(server)
-        .post('/api/company-profile/versions/save')
-        .send({ changeNote: 'pipeline e2e', content: { note: 'from e2e' } })
-        .expect((res) => expect([200, 201]).toContain(res.status));
-      const versionId = saved.body.id || saved.body.versionId || saved.body.version?.id;
-      expect(versionId).toBeTruthy();
+      const bootstrap = await request(server).get('/api/company-profile/bootstrap').expect(200);
+      const latest = bootstrap.body.latestVersion;
+      expect(latest?.id).toBeTruthy();
+      expect(latest?.source || latest?.changeNote).toBeTruthy();
+      const content = latest?.content || {};
+      const hasBody =
+        Boolean(content.companyName) ||
+        Boolean(content.companyIntro) ||
+        (Array.isArray(content.coreProducts) && content.coreProducts.length > 0) ||
+        (Array.isArray(content.scenarios) && content.scenarios.length > 0);
+      expect(hasBody, 'AI 更新企业档案应产生结构化内容').toBe(true);
+
       await request(server)
-        .post(`/api/company-profile/versions/${versionId}/activate`)
+        .post(`/api/company-profile/versions/${latest.id}/activate`)
         .send({})
         .expect((res) => expect([200, 201]).toContain(res.status));
       const current = await request(server).get('/api/company-profile/current').expect(200);
-      expect(current.body.currentVersionId || current.body).toBeTruthy();
-    }, 180_000);
+      expect(current.body.currentVersionId).toBe(latest.id);
+      expect(String(current.body.companyName || current.body.companyIntro || '')).toBeTruthy();
+    }, 360_000);
 
     it('网站智采 max_pages=5 至终态', async () => {
       const started = await request(server)

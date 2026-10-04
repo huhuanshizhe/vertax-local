@@ -8,14 +8,12 @@ import { JOB_NAMES } from '../queue/queue.constants.js';
 import { isDiscoveryInfoEnabled } from '../common/task-guard.js';
 import { badRequest, businessError, notFound } from '../common/errors.js';
 import { requireOwnerUserId, resolveOwnerUserId } from '../common/owner.js';
-import { nowIso, parseJson } from '../common/json.js';
+import { nowIso } from '../common/json.js';
+import { executeProspectContactSearchRun } from './contact-search-run.js';
+import { executeProspectDossierRun, evaluateContactPrerequisite, validateDossierPrerequisites } from './dossier-run.js';
 import { OutreachBusinessError } from './outreach.errors.js';
-import {
-  beginJobState,
-  completeJobState,
-  failJobState,
-  readJobState,
-} from './outreach.job-state.js';
+import { beginJobState, completeJobState, readJobState } from './outreach.job-state.js';
+import { executeOutreachPackRun } from './outreach-pack-run.js';
 import * as repo from './outreach.repository.js';
 import {
   serializeCompany,
@@ -251,7 +249,7 @@ export class OutreachService {
       );
     }
 
-    const contacts = repo.listProspectContacts(companyId);
+    const prerequisites = validateDossierPrerequisites(bundle.company);
     const taskId = `manual-${randomUUID().replace(/-/g, '')}`;
     const status = beginJobState(companyId, 'dossier', taskId);
     await this.jobs.enqueue(JOB_NAMES.OUTREACH_DOSSIER, { companyId, taskId, userId });
@@ -264,9 +262,9 @@ export class OutreachService {
       status,
       latest: serializeDossier(latest),
       contactContext: {
-        generatedBefore: Boolean(latest),
-        contactCount: contacts.length,
-        contactDataGap: contacts.length === 0,
+        generatedBefore: Boolean(prerequisites.contactContext.generatedBefore),
+        contactCount: Number(prerequisites.contactContext.contactCount || 0),
+        contactDataGap: Boolean(prerequisites.contactContext.contactDataGap),
       },
     };
   }
@@ -402,21 +400,32 @@ export class OutreachService {
 
   async generateOutreachPack(companyId: string) {
     const userId = this.requireOwner();
-    const bundle = repo.getProspectCompanyBundle(companyId);
-    if (!bundle) return { ok: false, error: '线索公司不存在' };
+    const company = repo.getProspectCompanyRow(companyId);
+    if (!company) return { ok: false, error: '线索公司不存在' };
+
     const contacts = repo.listProspectContacts(companyId);
-    if (!contacts.length) {
-      businessError(
-        '请先完成联系人寻找后再生成外联包',
-        'CONTACTS_REQUIRED',
-        HttpStatus.BAD_REQUEST,
-      );
+    const contactStatus = readJobState(companyId, 'contactSearch');
+    evaluateContactPrerequisite(company, contacts, contactStatus);
+
+    const prev = readJobState(companyId, 'outreachPack');
+    if (prev.isRunning || prev.isQueued) {
+      return {
+        ok: true,
+        accepted: false,
+        alreadyRunning: true,
+        status: prev,
+        pack: serializeOutreachPack(repo.getOutreachPack(companyId)),
+      };
     }
-    const taskId = randomUUID();
-    beginJobState(companyId, 'outreachPack', String(taskId));
-    // 外联包生成暂无独立队列任务；同步占位完成，完整 AI 流水线后续接入。
-    void userId;
-    const status = completeJobState(companyId, 'outreachPack', {});
+
+    const taskId = `manual-${randomUUID().replace(/-/g, '')}`;
+    const status = beginJobState(companyId, 'outreachPack', taskId);
+    await this.jobs.enqueue(
+      JOB_NAMES.OUTREACH_PACK,
+      { companyId, taskId, requestId: taskId, userId },
+      { jobId: `outreach-pack-${companyId}-${taskId}` },
+    );
+
     return {
       ok: true,
       accepted: true,
@@ -426,48 +435,100 @@ export class OutreachService {
     };
   }
 
-  async handleContactSearchJob(job: Job) {
+  async handleOutreachPackJob(job: Job) {
     const companyId = String(job.data.companyId || '');
-    const taskId = String(job.data.taskId || job.id);
-    this.logger.log(`outreach contacts job companyId=${companyId}`);
+    const userId = String(job.data.userId || resolveOwnerUserId() || 'system');
+    const taskId = String(job.data.taskId || job.id || `pack-${companyId}`);
+    this.logger.log(`outreach pack job companyId=${companyId}`);
+
     try {
-      beginJobState(companyId, 'contactSearch', taskId);
-      getDb()
-        .update(schema.prospectCompany)
-        .set({ enrichmentStatus: 'processing', updatedAt: nowIso() })
-        .where(eq(schema.prospectCompany.id, companyId))
-        .run();
-      completeJobState(companyId, 'contactSearch', {
-        personCount: 0,
-        createdCount: 0,
-        updatedCount: 0,
+      const result = await executeOutreachPackRun({
+        companyId,
+        taskId,
+        requestId: String(job.data.requestId || taskId),
+        userId,
       });
-      getDb()
-        .update(schema.prospectCompany)
-        .set({ enrichmentStatus: 'completed', lastEnrichedAt: nowIso(), updatedAt: nowIso() })
-        .where(eq(schema.prospectCompany.id, companyId))
-        .run();
+      return { ok: true, companyId, ...result };
     } catch (err) {
-      failJobState(companyId, 'contactSearch', err instanceof Error ? err.message : String(err));
+      if (err instanceof OutreachBusinessError) {
+        return {
+          ok: false,
+          skipped: true,
+          reason: err.code,
+          companyId,
+          error: err.message,
+        };
+      }
       throw err;
     }
-    return { ok: true, companyId };
+  }
+
+  async handleContactSearchJob(job: Job) {
+    const companyId = String(job.data.companyId || '');
+    const taskId = String(job.data.taskId || job.id || `scheduler-${companyId}`);
+    const overwriteExisting = Boolean(job.data.overwriteExisting);
+    this.logger.log(`outreach contacts job companyId=${companyId}`);
+
+    if (!isDiscoveryInfoEnabled()) {
+      this.logger.warn(`skip outreach contacts job: discovery_info_disabled companyId=${companyId}`);
+      const prev = readJobState(companyId, 'contactSearch');
+      if (prev.isRunning || prev.isQueued) {
+        completeJobState(companyId, 'contactSearch', {
+          error: '外联情报任务已暂停',
+          errorCode: 'TASK_GROUP_DISABLED',
+        });
+      }
+      return { ok: true, skipped: true, reason: 'discovery_info_disabled', companyId };
+    }
+
+    const result = await executeProspectContactSearchRun({
+      companyId,
+      taskId,
+      requestId: String(job.data.requestId || taskId),
+      overwriteExisting,
+    });
+    return { ok: true, companyId, ...result };
   }
 
   async handleDossierJob(job: Job) {
     const companyId = String(job.data.companyId || '');
-    const userId = String(job.data.userId || 'system');
-    const taskId = String(job.data.taskId || job.id);
+    const userId = String(job.data.userId || resolveOwnerUserId() || 'system');
+    const taskId = String(job.data.taskId || job.id || `scheduler-${companyId}`);
     this.logger.log(`outreach dossier job companyId=${companyId}`);
+
+    if (!isDiscoveryInfoEnabled()) {
+      this.logger.warn(`skip outreach dossier job: discovery_info_disabled companyId=${companyId}`);
+      const prev = readJobState(companyId, 'dossier');
+      if (prev.isRunning || prev.isQueued) {
+        completeJobState(companyId, 'dossier', {
+          error: '外联情报任务已暂停',
+          errorCode: 'TASK_GROUP_DISABLED',
+        });
+      }
+      return { ok: true, skipped: true, reason: 'discovery_info_disabled', companyId };
+    }
+
     try {
-      beginJobState(companyId, 'dossier', taskId);
-      repo.upsertDossierPlaceholder(companyId, userId);
-      completeJobState(companyId, 'dossier', {});
+      const result = await executeProspectDossierRun({
+        companyId,
+        taskId,
+        requestId: String(job.data.requestId || taskId),
+        userId,
+      });
+      return { ok: true, companyId, ...result };
     } catch (err) {
-      failJobState(companyId, 'dossier', err instanceof Error ? err.message : String(err));
+      // Business prerequisite failures are already persisted in job state; avoid BullMQ retries.
+      if (err instanceof OutreachBusinessError) {
+        return {
+          ok: false,
+          skipped: true,
+          reason: err.code,
+          companyId,
+          error: err.message,
+        };
+      }
       throw err;
     }
-    return { ok: true, companyId };
   }
 }
 

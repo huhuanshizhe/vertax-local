@@ -140,6 +140,8 @@ export function createProspectContact(payload: Record<string, unknown>) {
       department: (payload.department as string) || null,
       seniority: (payload.seniority as string) || null,
       linkedInUrl: (payload.linkedInUrl as string) || null,
+      sourceCandidateId: (payload.sourceCandidateId as string) || null,
+      sourceUrl: (payload.sourceUrl as string) || null,
       notes: (payload.notes as string) || null,
       status: 'new',
       createdAt: now,
@@ -161,6 +163,8 @@ export function updateProspectContact(contactId: string, payload: Record<string,
     ['department', 'department'],
     ['seniority', 'seniority'],
     ['linkedInUrl', 'linkedInUrl'],
+    ['sourceCandidateId', 'sourceCandidateId'],
+    ['sourceUrl', 'sourceUrl'],
     ['notes', 'notes'],
     ['companyId', 'companyId'],
   ];
@@ -200,14 +204,45 @@ export function getOutreachPack(companyId: string) {
 }
 
 export function upsertDossierPlaceholder(companyId: string, userId: string) {
+  return upsertDossierContent(
+    companyId,
+    userId,
+    { summary: '背调简报生成中…' },
+    { generatedBy: 'node-service' },
+  );
+}
+
+export function upsertDossierContent(
+  companyId: string,
+  userId: string,
+  content: Record<string, unknown>,
+  meta: Record<string, unknown> = {},
+) {
   const existing = getLatestDossier(companyId);
   const now = nowIso();
   if (existing) {
     getDb()
       .update(schema.prospectDossiers)
-      .set({ status: 'draft', updatedAt: now })
+      .set({
+        version: 1,
+        status: 'draft',
+        content: toJson(content),
+        meta: toJson(meta),
+        createdById: userId,
+        updatedAt: now,
+      })
       .where(eq(schema.prospectDossiers.id, existing.id))
       .run();
+    // Soft-clean older versions for the same company (Python deletes stale rows).
+    const stale = getDb()
+      .select()
+      .from(schema.prospectDossiers)
+      .where(eq(schema.prospectDossiers.companyId, companyId))
+      .all()
+      .filter((row) => row.id !== existing.id);
+    for (const row of stale) {
+      getDb().delete(schema.prospectDossiers).where(eq(schema.prospectDossiers.id, row.id)).run();
+    }
     return getLatestDossier(companyId)!;
   }
   const id = newId32();
@@ -218,14 +253,54 @@ export function upsertDossierPlaceholder(companyId: string, userId: string) {
       companyId,
       version: 1,
       status: 'draft',
-      content: toJson({ summary: '背调简报生成中…' }),
-      meta: toJson({ generatedBy: 'node-service' }),
+      content: toJson(content),
+      meta: toJson(meta),
       createdById: userId,
       createdAt: now,
       updatedAt: now,
     })
     .run();
   return getLatestDossier(companyId)!;
+}
+
+export function upsertOutreachPack(
+  companyId: string,
+  userId: string,
+  content: Record<string, unknown>,
+  meta: Record<string, unknown> = {},
+  status = 'draft',
+) {
+  const existing = getOutreachPack(companyId);
+  const now = nowIso();
+  if (existing) {
+    getDb()
+      .update(schema.outreachPacks)
+      .set({
+        status,
+        content: toJson(content),
+        meta: toJson(meta),
+        createdById: userId,
+        updatedAt: now,
+      })
+      .where(eq(schema.outreachPacks.id, existing.id))
+      .run();
+    return getOutreachPack(companyId)!;
+  }
+  const id = newId32();
+  getDb()
+    .insert(schema.outreachPacks)
+    .values({
+      id,
+      companyId,
+      status,
+      content: toJson(content),
+      meta: toJson(meta),
+      createdById: userId,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .run();
+  return getOutreachPack(companyId)!;
 }
 
 export function listOutreachRecords(filters: {

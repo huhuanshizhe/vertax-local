@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { and, asc, desc, eq, gte, isNull, lte } from 'drizzle-orm';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -20,11 +20,22 @@ import {
 } from 'node:path';
 import { badRequest, notFound } from '../common/errors.js';
 import { nowIso, parseJson, toJson } from '../common/json.js';
+import { generateImage, generateVideo, videoPromptDurationSec } from '../common/media-gen.js';
 import { requireOwnerUserId } from '../common/owner.js';
 import { getUploadRootDir, getWorkspaceDir } from '../common/paths.js';
 import { getDb, schema } from '../db/index.js';
 import { JobsService } from '../queue/jobs.service.js';
 import { JOB_NAMES } from '../queue/queue.constants.js';
+import {
+  buildCampaignContext,
+  collectCampaignMaterials,
+  generateImagePrompt,
+  generatePostCopy,
+  generateTextPrompt,
+  generateVideoPrompt,
+  getBrandProfile,
+  pickContentAngle,
+} from './prompt-gen.js';
 
 const AUTHOR = 'local';
 
@@ -170,6 +181,8 @@ function resolveLocalSourceFile(pathInput: string): string {
 
 @Injectable()
 export class SocialService {
+  private readonly logger = new Logger(SocialService.name);
+
   constructor(@Inject(JobsService) private readonly jobs: JobsService) {}
 
   listAccounts() {
@@ -454,7 +467,9 @@ export class SocialService {
   }
 
   async generateNow(campaignId: string, promptId?: string) {
-    this.getCampaign(campaignId);
+    const campaign = this.getCampaign(campaignId);
+    const prompt = promptId ? this.getPrompt(promptId) : null;
+    if (prompt && prompt.campaignId !== campaignId) badRequest('提示词不属于该活动');
     const id = randomUUID();
     const now = nowIso();
     getDb()
@@ -463,12 +478,12 @@ export class SocialService {
         id,
         campaignId,
         promptId: promptId || null,
-        contentType: 'text',
+        contentType: prompt?.contentType || 'image_post',
         status: 'generating',
         reviewStatus: 'pending',
         title: '生成中…',
         textContent: '',
-        platforms: '{}',
+        platforms: toJson(prompt?.platforms ?? campaign.platforms ?? []),
         publishStatus: 'unpublished',
         createdAt: now,
         updatedAt: now,
@@ -478,34 +493,292 @@ export class SocialService {
     return this.getGenerated(id);
   }
 
+  private campaignLike(campaign: ReturnType<SocialService['getCampaign']>) {
+    return {
+      name: campaign.name,
+      description: campaign.description,
+      goal: campaign.goal,
+      platforms: Array.isArray(campaign.platforms)
+        ? campaign.platforms.map(String)
+        : normalizePlatforms(campaign.platforms),
+      useSourceFiles: Boolean(campaign.useSourceFiles),
+      useMediaFiles: Boolean(campaign.useMediaFiles),
+      useBrandProfile: Boolean(campaign.useBrandProfile),
+    };
+  }
+
+  /**
+   * Python `_create_social_asset_from_remote_url` — 下载远端媒体并登记为 Asset。
+   */
+  async createSocialAssetFromRemoteUrl(opts: {
+    sourceUrl: string;
+    title: string;
+    fallbackFileStem: string;
+    durationSec?: number | null;
+  }) {
+    const res = await fetch(opts.sourceUrl, {
+      signal: AbortSignal.timeout(300_000),
+      headers: { 'User-Agent': 'Mozilla/5.0 VertaxSocial' },
+    });
+    if (!res.ok) throw new Error(`generated media download failed HTTP ${res.status}`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length) throw new Error('generated media download returned empty file');
+
+    const cleanUrl = opts.sourceUrl.split('?')[0] || opts.sourceUrl;
+    let ext = extname(cleanUrl).toLowerCase();
+    const contentType = (res.headers.get('content-type') || '').split(';')[0]?.trim() || null;
+    if (!ext) {
+      if (contentType?.includes('png')) ext = '.png';
+      else if (contentType?.includes('webp')) ext = '.webp';
+      else if (contentType?.includes('gif')) ext = '.gif';
+      else if (contentType?.includes('mp4')) ext = '.mp4';
+      else if (contentType?.includes('webm')) ext = '.webm';
+      else if (contentType?.includes('jpeg') || contentType?.includes('jpg')) ext = '.jpg';
+      else ext = '.bin';
+    }
+    const fileName = `${opts.fallbackFileStem}${ext}`;
+    return this.uploadSocialAsset({
+      fileName,
+      contentType,
+      fileBytes: buf,
+      title: opts.title,
+      durationSec: opts.durationSec ?? null,
+    });
+  }
+
   async handlePromptJob(campaignId: string, promptId: string) {
-    const p = this.getPrompt(promptId);
+    const prompt = this.getPrompt(promptId);
+    if (prompt.campaignId !== campaignId) {
+      getDb()
+        .update(schema.contentPrompt)
+        .set({ status: 'failed', error: '提示词不属于该活动', updatedAt: nowIso() })
+        .where(eq(schema.contentPrompt.id, promptId))
+        .run();
+      return { status: 'failed', error: 'campaign mismatch' };
+    }
+
     getDb()
       .update(schema.contentPrompt)
-      .set({
-        status: 'ready',
-        textPrompt: p.textPrompt || '自动生成的文案提示',
-        generated: true,
-        updatedAt: nowIso(),
-      })
+      .set({ status: 'processing', error: null, updatedAt: nowIso() })
       .where(eq(schema.contentPrompt.id, promptId))
       .run();
-    return { success: true, campaignId, promptId };
+
+    try {
+      const campaign = this.getCampaign(campaignId);
+      const camp = this.campaignLike(campaign);
+      const angle = pickContentAngle();
+      const brandProfile = camp.useBrandProfile ? getBrandProfile() : null;
+      const { sourceResources, mediaResources } = collectCampaignMaterials(camp, campaignId);
+
+      const textPrompt = await generateTextPrompt({
+        campaign: camp,
+        contentType: prompt.contentType,
+        angle,
+        brandProfile,
+        sourceResources,
+        mediaResources,
+      });
+
+      let imagePrompt: string | null = null;
+      let videoPrompt: string | null = null;
+      let durationSec = prompt.durationSec;
+
+      if (prompt.contentType === 'image_post') {
+        imagePrompt = await generateImagePrompt({
+          campaign: camp,
+          textPrompt,
+          angle,
+          brandProfile,
+          sourceResources,
+          mediaResources,
+        });
+      } else if (prompt.contentType === 'video_post') {
+        durationSec = Math.max(1, Math.min(Number(durationSec ?? videoPromptDurationSec()), 15));
+        videoPrompt = await generateVideoPrompt({
+          campaign: camp,
+          textPrompt,
+          durationSec,
+          angle,
+          brandProfile,
+          sourceResources,
+          mediaResources,
+        });
+      }
+
+      getDb()
+        .update(schema.contentPrompt)
+        .set({
+          textPrompt,
+          imagePrompt,
+          videoPrompt,
+          durationSec: durationSec ?? null,
+          status: 'completed',
+          generated: false,
+          error: null,
+          updatedAt: nowIso(),
+        })
+        .where(eq(schema.contentPrompt.id, promptId))
+        .run();
+      return { status: 'completed', prompt_id: promptId };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(`generate content prompt failed ${promptId}: ${message}`);
+      getDb()
+        .update(schema.contentPrompt)
+        .set({
+          status: 'failed',
+          error: message.slice(0, 2000),
+          updatedAt: nowIso(),
+        })
+        .where(eq(schema.contentPrompt.id, promptId))
+        .run();
+      return { status: 'failed', error: message };
+    }
   }
 
   async handleContentJob(campaignId: string, generatedContentId: string, promptId?: string) {
-    this.getCampaign(campaignId);
-    getDb()
-      .update(schema.generatedContent)
-      .set({
-        status: 'ready',
-        title: '社媒草稿',
-        textContent: promptId ? `基于提示 ${promptId} 的草稿内容` : '自动生成的社媒草稿',
-        updatedAt: nowIso(),
-      })
-      .where(eq(schema.generatedContent.id, generatedContentId))
-      .run();
-    return { success: true, generatedContentId };
+    const gc = this.getGenerated(generatedContentId);
+    const resolvedPromptId = promptId || gc.promptId || undefined;
+    const prompt = resolvedPromptId ? this.getPrompt(resolvedPromptId) : null;
+    if (!prompt) {
+      getDb()
+        .update(schema.generatedContent)
+        .set({ status: 'failed', error: '关联内容提示词不存在', updatedAt: nowIso() })
+        .where(eq(schema.generatedContent.id, generatedContentId))
+        .run();
+      return { status: 'failed', error: 'prompt not found' };
+    }
+
+    try {
+      const campaign = this.getCampaign(campaignId);
+      const camp = this.campaignLike(campaign);
+      const brandProfile = camp.useBrandProfile ? getBrandProfile() : null;
+      const { sourceResources, mediaResources } = collectCampaignMaterials(camp, campaignId);
+      const campaignContext = buildCampaignContext(camp, brandProfile, sourceResources, mediaResources);
+
+      const copy = await generatePostCopy({
+        textPrompt: prompt.textPrompt || '',
+        campaignContext,
+        brandProfile,
+        hasMaterials: Boolean(sourceResources.length || mediaResources.length),
+      });
+
+      let imageUrl: string | null = gc.imageUrl;
+      let videoUrl: string | null = gc.videoUrl;
+      let durationSec = prompt.durationSec;
+
+      const postAnchor =
+        copy.title || copy.textContent
+          ? `\n\nThis media must match the final post copy below ` +
+            `(same selling point, scene, and tone; do not invent a different story):\n` +
+            `Title: ${(copy.title || '').trim()}\n` +
+            `Body: ${(copy.textContent || '').trim()}`
+          : '';
+
+      const contentType = prompt.contentType || gc.contentType;
+
+      if (contentType === 'image_post' && prompt.imagePrompt) {
+        const imagePromptText =
+          `${prompt.imagePrompt.trim()}${postAnchor}\n\n` +
+          'Hard constraints for the final image: ' +
+          'all on-image text must be in English only; ' +
+          'no Chinese characters; ' +
+          'no buttons, CTA bars, or call-to-action UI ' +
+          '(no Explore/Download/Learn more/Click here style prompts), ' +
+          'even if the post body has a CTA; ' +
+          'no QR codes or barcodes; ' +
+          'no watermarks; ' +
+          "no 'AI generated' / 'AI 生成' labels or similar markings.";
+        const remoteUrl = await generateImage(imagePromptText);
+        const asset = await this.createSocialAssetFromRemoteUrl({
+          sourceUrl: remoteUrl,
+          title: `gc_image_${generatedContentId.slice(0, 12)}`,
+          fallbackFileStem: `gc_image_${generatedContentId.slice(0, 12)}`,
+        });
+        imageUrl = asset.publicUrl;
+      } else if (contentType === 'video_post' && prompt.videoPrompt) {
+        durationSec = Math.max(1, Math.min(Number(durationSec ?? videoPromptDurationSec()), 15));
+        if (prompt.durationSec !== durationSec) {
+          getDb()
+            .update(schema.contentPrompt)
+            .set({ durationSec, updatedAt: nowIso() })
+            .where(eq(schema.contentPrompt.id, prompt.id))
+            .run();
+        }
+        const videoPromptText =
+          `${prompt.videoPrompt.trim()}${postAnchor}\n\n` +
+          'Hard constraints for the final video: ' +
+          'treat Next Scene storyboard beats as one continuous clip; ' +
+          'honor shot-level 时长 ranges as narrative pacing within the clip; ' +
+          'all speech, voiceover, dialogue, and on-screen text/captions must be English only; ' +
+          'no Chinese characters; no Chinese narration or Chinese subtitles; ' +
+          'no gibberish, illegible fake glyphs, or invented dashboard/UI readouts; ' +
+          'stable camera only—gentle push/pan/track; ' +
+          'no radical zoom blur, kaleidoscope, mirrored ghosting, or flipped duplicate frames; ' +
+          'one coherent visual style and subject continuity across the whole clip; ' +
+          'physically plausible hands, limbs, and props—no melted fingers, impossible mechanisms, or object morphing; ' +
+          'Voice polish: natural human English speech only—no robotic, synthetic, or AI-sounding voice; ' +
+          'clear single speaker, unhurried natural pace, clean close-mic tone; ' +
+          'if off-screen voiceover, lips stay closed; no muddy/overlapping talk; ' +
+          'ambient bed soft so speech stays intelligible; ' +
+          'no guiding CTAs in captions, voiceover, or on-screen UI ' +
+          '(no Subscribe/Follow/Learn more/Download/Click here/留言评论 style prompts); ' +
+          'no beckoning-to-camera or sign-holding call-to-action gestures; ' +
+          'no QR codes or link teasers; ' +
+          'even if the post body has a CTA, do not put it in the video; ' +
+          'no watermarks; no \'AI generated\' / \'AI 生成\' labels; ' +
+          'no invented metrics, percentage HUDs, or compliance badges; ' +
+          'no vertical split-screen seam or duplicate half-frame; ' +
+          'no cut-off or repeated on-screen text; ' +
+          'do not embed aspect ratio, resolution, or fps API parameters.';
+        const remoteUrl = await generateVideo(videoPromptText, { duration: durationSec });
+        const asset = await this.createSocialAssetFromRemoteUrl({
+          sourceUrl: remoteUrl,
+          title: `gc_video_${generatedContentId.slice(0, 12)}`,
+          fallbackFileStem: `gc_video_${generatedContentId.slice(0, 12)}`,
+          durationSec,
+        });
+        videoUrl = asset.publicUrl;
+      }
+
+      getDb()
+        .update(schema.generatedContent)
+        .set({
+          status: 'completed',
+          title: copy.title,
+          textContent: copy.textContent,
+          imageUrl,
+          videoUrl,
+          contentType,
+          error: null,
+          updatedAt: nowIso(),
+        })
+        .where(eq(schema.generatedContent.id, generatedContentId))
+        .run();
+
+      if (!prompt.generated) {
+        getDb()
+          .update(schema.contentPrompt)
+          .set({ generated: true, updatedAt: nowIso() })
+          .where(eq(schema.contentPrompt.id, prompt.id))
+          .run();
+      }
+
+      return { status: 'completed', generated_content_id: generatedContentId };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(`generate content failed ${generatedContentId}: ${message}`);
+      getDb()
+        .update(schema.generatedContent)
+        .set({
+          status: 'failed',
+          error: message.slice(0, 2000),
+          updatedAt: nowIso(),
+        })
+        .where(eq(schema.generatedContent.id, generatedContentId))
+        .run();
+      return { status: 'failed', error: message };
+    }
   }
 
   patchGenerated(id: string, body: Record<string, unknown>) {

@@ -16,12 +16,20 @@ import {
 } from './temp-db.js';
 
 export type QueueE2eContext = {
-  app: INestApplication;
-  server: ReturnType<INestApplication['getHttpServer']>;
+  /** Nest app when in-process; null in VERTAX_STACK_EXTERNAL mode */
+  app: INestApplication | null;
+  /** Nest HTTP server or absolute base URL string for supertest */
+  server: ReturnType<INestApplication['getHttpServer']> | string;
   tmp: TempDbHandle;
-  worker: ChildProcess;
+  worker: ChildProcess | null;
   redisUrl: string;
+  external?: boolean;
 };
+
+export function isStackExternalMode(): boolean {
+  const flag = (process.env.VERTAX_STACK_EXTERNAL || '').trim().toLowerCase();
+  return flag === '1' || flag === 'true' || flag === 'yes';
+}
 
 export async function waitUntil(
   predicate: () => boolean | Promise<boolean>,
@@ -71,7 +79,7 @@ function spawnWorker(env: NodeJS.ProcessEnv): { child: ChildProcess; ready: Prom
   const repoRoot = resolveRepoRoot();
   const serviceDir = join(repoRoot, 'node-service');
   const tsxCli = join(serviceDir, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-  const workerEntry = join(serviceDir, 'src', 'worker.ts');
+  const workerEntry = join(serviceDir, 'src/worker.ts');
   if (!existsSync(workerEntry)) throw new Error(`missing worker entry: ${workerEntry}`);
 
   const child = spawn(process.execPath, [tsxCli, workerEntry], {
@@ -113,9 +121,26 @@ function spawnWorker(env: NodeJS.ProcessEnv): { child: ChildProcess; ready: Prom
   return { child, ready };
 }
 
+async function waitForHealth(baseUrl: string, timeoutMs = 60_000): Promise<void> {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    try {
+      const res = await fetch(`${baseUrl.replace(/\/$/, '')}/health`, {
+        signal: AbortSignal.timeout(2_000),
+      });
+      if (res.ok) return;
+    } catch {
+      /* retry */
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error(`Nest health timeout: ${baseUrl}`);
+}
+
 /**
  * Bootstrap AppModule with real BullMQ + child worker on a temp SQLite DB.
- * Requires Redis and PARSER_* from .env.local.
+ * When VERTAX_STACK_EXTERNAL=1 (or stack DB mode): attach shared DB + hit external Nest/worker
+ * started by scripts/run-test-stack.mjs — do not spawn a second Nest/worker.
  */
 export async function startQueueE2e(opts?: {
   redisDb?: number;
@@ -123,16 +148,41 @@ export async function startQueueE2e(opts?: {
   discoveryInfoEnabled?: boolean;
 }): Promise<QueueE2eContext> {
   loadRepoEnvLocal();
-  // Re-assert after loadRepoEnvLocal (must win for QueueModule dynamic import below).
   process.env.VERTAX_DISABLE_QUEUE = '0';
   const redisDb = opts?.redisDb ?? 15;
-  const redisUrl = `redis://127.0.0.1:6380/${redisDb}`;
+  const redisUrl = process.env.REDIS_URL || `redis://127.0.0.1:6380/${redisDb}`;
   process.env.REDIS_URL = redisUrl;
   process.env.TASK_SETTINGS_ACCESS_CODE =
     process.env.TASK_SETTINGS_ACCESS_CODE || 'e2e-unlock';
 
   await pingRedis(redisUrl);
   await assertParserOnline();
+
+  const external = isStackExternalMode();
+
+  if (external) {
+    // Orchestrator already flushed Redis / migrated DB / started Nest+worker
+    const tmp = prepareTempDb('vertax-pipeline-e2e-');
+    seedOwnerUser('pipeline-owner', '流水线E2E');
+    seedTaskSettings({
+      discoveryEnabled: opts?.discoveryEnabled ?? false,
+      discoveryInfoEnabled: opts?.discoveryInfoEnabled ?? true,
+      kbEnabled: true,
+      growthEnabled: true,
+    });
+    closeDb();
+
+    const base = (process.env.BACKEND_URL || 'http://127.0.0.1:18900').replace(/\/$/, '');
+    await waitForHealth(base);
+    return {
+      app: null,
+      server: base,
+      tmp,
+      worker: null,
+      redisUrl,
+      external: true,
+    };
+  }
 
   {
     const client = new Redis(redisUrl, { maxRetriesPerRequest: 1, lazyConnect: true });
@@ -175,7 +225,6 @@ export async function startQueueE2e(opts?: {
     throw new Error(`worker sqlite mismatch: got ${sqlitePath}, expected under ${tmp.dir}`);
   }
 
-  // Dynamic import AFTER DATABASE_URL / REDIS_URL are finalized (QueueModule.forRoot reads env).
   const { AppModule } = await import('../../src/app.module.js');
   const moduleRef = await Test.createTestingModule({
     imports: [AppModule],
@@ -189,11 +238,17 @@ export async function startQueueE2e(opts?: {
     tmp,
     worker,
     redisUrl,
+    external: false,
   };
 }
 
 export async function stopQueueE2e(ctx: QueueE2eContext | null | undefined): Promise<void> {
   if (!ctx) return;
+  if (ctx.external) {
+    closeDb();
+    // Shared DB + Nest/worker owned by orchestrator
+    return;
+  }
   try {
     await ctx.app?.close();
   } catch {

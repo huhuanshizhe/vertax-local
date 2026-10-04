@@ -5,19 +5,41 @@ import { join, resolve } from 'node:path';
 import express from 'express';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
+import { installProcessFileLogging } from './common/file-logger.js';
 import { getSqliteFilePath } from './db/index.js';
 import { runMigrations } from './db/migrate.js';
+
+/** Keys injected by shell / test:stack must win over .env.local. */
+const PRESERVE_ENV_KEYS = [
+  'DATABASE_URL',
+  'VERTAX_DATA_DIR',
+  'VERTAX_APP_ROOT',
+  'VERTAX_LOG_DIR',
+  'REDIS_URL',
+  'VERTAX_DISABLE_QUEUE',
+  'VERTAX_ENFORCE_AUTH_LICENSE',
+  'VERTAX_STACK_DB',
+  'VERTAX_STACK_EXTERNAL',
+  'WORKER_CONCURRENCY',
+  'PORT',
+  'BACKEND_PORT',
+] as const;
+const preservedEnv = Object.fromEntries(
+  PRESERVE_ENV_KEYS.map((k) => [k, process.env[k]]).filter(([, v]) => v !== undefined),
+) as Record<string, string>;
 
 loadEnv({ path: resolve(process.cwd(), '../.env.example') });
 loadEnv({ path: resolve(process.cwd(), '../.env') });
 loadEnv({ path: resolve(process.cwd(), '../.env.local'), override: true });
+Object.assign(process.env, preservedEnv);
 
 async function bootstrap() {
+  const fileLogger = installProcessFileLogging('main');
   const sqlitePath = getSqliteFilePath();
   console.log(`[node-service] sqlite=${sqlitePath}`);
   runMigrations(sqlitePath);
 
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { logger: fileLogger });
 
   const webOrigin = process.env.WEB_ORIGIN || 'http://127.0.0.1:3375';
   app.enableCors({

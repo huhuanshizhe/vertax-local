@@ -6,4 +6,5 @@ import type { OutreachService } from './outreach.service.js';
 export function registerOutreachJobs(processor: JobProcessor, outreachService: OutreachService): void {
   processor.register(JOB_NAMES.OUTREACH_CONTACTS, (job) => outreachService.handleContactSearchJob(job));
   processor.register(JOB_NAMES.OUTREACH_DOSSIER, (job) => outreachService.handleDossierJob(job));
+  processor.register(JOB_NAMES.OUTREACH_PACK, (job) => outreachService.handleOutreachPackJob(job));
 }

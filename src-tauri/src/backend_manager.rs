@@ -303,12 +303,14 @@ impl BackendManager {
     }
 
     fn write_service_file_log(&self, name: &str, line: &str) {
-        // Nest/worker write their own logs — only persist redis here.
-        if self.backend_services.iter().any(|s| *s == name) {
-            return;
-        }
+        // Runtime process logs (not just startup capture):
+        // - redis.log
+        // - main.log (Nest API stdout/stderr)
+        // - worker.log (BullMQ worker stdout/stderr)
         let file_name = match name {
             "redis" => "redis.log",
+            "main" => "main.log",
+            "queueWorker" => "worker.log",
             other => {
                 let path = self
                     .get_backend_log_dir_for_today()

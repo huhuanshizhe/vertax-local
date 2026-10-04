@@ -1,7 +1,12 @@
-import { desc, eq, inArray } from 'drizzle-orm';
+import { desc, eq, inArray, or } from 'drizzle-orm';
 import { getDb, getSqlite, schema } from '../db/index.js';
 import { candidateIdLookupKeys, newId32, normalizeCandidateId } from '../common/ids.js';
 import { formatAppIso, nowIso, parseJson, toJson } from '../common/json.js';
+import { isDiscoveryEnabled, setDiscoveryEnabled } from '../common/task-guard.js';
+import {
+  buildCandidateIdentity,
+  getCandidateEffectiveCountryIso,
+} from './candidate-identity.js';
 import {
   DISCOVERY_LOCK_TTL_MINUTES,
   DISCOVERY_STATUSES,
@@ -257,18 +262,274 @@ export function acquireDiscoveryLock(settingsId: string, token: string) {
   const db = getDb();
   const now = nowIso();
   db.update(schema.pyRadarDiscoverySettings)
-    .set({ discoveryLockToken: token, discoveryLockedAt: now, updatedAt: now })
+    .set({
+      discoveryLockToken: token,
+      discoveryLockedAt: now,
+      lastDiscoveryRunAt: now,
+      discoveryNextRunAt: null,
+      updatedAt: now,
+    })
     .where(eq(schema.pyRadarDiscoverySettings.id, settingsId))
     .run();
 }
 
-export function releaseDiscoveryLock(settingsId: string) {
+export function releaseDiscoveryLock(
+  settingsId: string,
+  opts?: { error?: string | null },
+) {
   const db = getDb();
   const now = nowIso();
+  const row = db
+    .select()
+    .from(schema.pyRadarDiscoverySettings)
+    .where(eq(schema.pyRadarDiscoverySettings.id, settingsId))
+    .get();
+  if (!row) return;
+  const interval = row.discoveryIntervalMinutes ?? 30;
   db.update(schema.pyRadarDiscoverySettings)
-    .set({ discoveryLockToken: null, discoveryLockedAt: null, updatedAt: now })
+    .set({
+      discoveryLockToken: null,
+      discoveryLockedAt: null,
+      lastDiscoveryFinishedAt: now,
+      lastDiscoveryError: opts?.error ?? null,
+      discoveryNextRunAt: isDiscoveryEnabled()
+        ? computeNextDiscoveryRunAt(interval)
+        : null,
+      updatedAt: now,
+    })
     .where(eq(schema.pyRadarDiscoverySettings.id, settingsId))
     .run();
+}
+
+export function getDiscoveryRun(runId: string) {
+  return getDb()
+    .select()
+    .from(schema.pyRadarDiscoveryRuns)
+    .where(eq(schema.pyRadarDiscoveryRuns.id, runId))
+    .get() ?? null;
+}
+
+export function findExistingCandidateForDiscovery(args: {
+  candidateHash: string;
+  normalizedName: string;
+  nameIdentityKey: string;
+  companyNameZh: string | null;
+  companyNameEn: string | null;
+  countryIso: string | null;
+  rootDomain: string | null;
+}): CandidateRow | null {
+  const db = getDb();
+  const byHash = db
+    .select()
+    .from(schema.pyRadarCandidates)
+    .where(eq(schema.pyRadarCandidates.candidateHash, args.candidateHash))
+    .get();
+  if (byHash) return byHash;
+
+  let nameMatches = db
+    .select()
+    .from(schema.pyRadarCandidates)
+    .where(
+      or(
+        eq(schema.pyRadarCandidates.nameIdentityKey, args.nameIdentityKey),
+        eq(schema.pyRadarCandidates.normalizedName, args.normalizedName),
+      ),
+    )
+    .orderBy(desc(schema.pyRadarCandidates.updatedAt), desc(schema.pyRadarCandidates.id))
+    .all();
+
+  if (!nameMatches.length && args.companyNameZh) {
+    nameMatches = db
+      .select()
+      .from(schema.pyRadarCandidates)
+      .where(eq(schema.pyRadarCandidates.companyNameZh, args.companyNameZh))
+      .orderBy(desc(schema.pyRadarCandidates.updatedAt), desc(schema.pyRadarCandidates.id))
+      .all();
+  }
+  if (!nameMatches.length && args.companyNameEn) {
+    nameMatches = db
+      .select()
+      .from(schema.pyRadarCandidates)
+      .where(eq(schema.pyRadarCandidates.companyNameEn, args.companyNameEn))
+      .orderBy(desc(schema.pyRadarCandidates.updatedAt), desc(schema.pyRadarCandidates.id))
+      .all();
+  }
+
+  for (const match of nameMatches) {
+    const effectiveIso = getCandidateEffectiveCountryIso(match);
+    if (args.companyNameZh && match.companyNameZh === args.companyNameZh && effectiveIso === args.countryIso) {
+      return match;
+    }
+    if (args.companyNameEn && match.companyNameEn === args.companyNameEn && effectiveIso === args.countryIso) {
+      return match;
+    }
+    if (effectiveIso === args.countryIso) return match;
+    if (args.rootDomain && match.rootDomain && match.rootDomain === args.rootDomain) {
+      if (args.companyNameZh && match.companyNameZh === args.companyNameZh) return match;
+      if (args.companyNameEn && match.companyNameEn === args.companyNameEn) return match;
+      if (
+        match.nameIdentityKey === args.nameIdentityKey ||
+        match.normalizedName === args.normalizedName
+      ) {
+        return match;
+      }
+    }
+  }
+  if (!args.countryIso && nameMatches.length) return nameMatches[0]!;
+  return null;
+}
+
+export function upsertCandidateFromDiscovery(
+  payload: Record<string, unknown>,
+): { candidate: CandidateRow; created: boolean } {
+  const companyName = String(payload.name || payload.companyName || '').trim();
+  if (!companyName) throw new Error('company name is required');
+
+  const website = String(payload.website || '').trim() || null;
+  const country = String(payload.country || '').trim() || null;
+  const city = String(payload.city || '').trim() || null;
+  const identity = buildCandidateIdentity(companyName, website, country, city);
+
+  let candidate = findExistingCandidateForDiscovery({
+    candidateHash: identity.candidateHash,
+    normalizedName: identity.normalizedName,
+    nameIdentityKey: identity.nameIdentityKey,
+    companyNameZh: identity.companyNameZh,
+    companyNameEn: identity.companyNameEn,
+    countryIso: identity.countryIso,
+    rootDomain: identity.rootDomain,
+  });
+  const created = candidate == null;
+  const now = nowIso();
+
+  if (!candidate) {
+    const id = newId32();
+    getDb()
+      .insert(schema.pyRadarCandidates)
+      .values({
+        id,
+        candidateHash: identity.candidateHash,
+        companyName,
+        normalizedName: identity.normalizedName,
+        status: 'pending_enrichment',
+        enrichmentStatus: 'pending',
+        matchReasons: '[]',
+        dataGaps: '[]',
+        emails: '[]',
+        phones: '[]',
+        rawPayload: '{}',
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    candidate = getCandidate(id)!;
+  }
+
+  const matchReasons = Array.isArray(payload.matchReasons) ? payload.matchReasons : [];
+  const dataGaps = Array.isArray(payload.dataGaps) ? payload.dataGaps : [];
+  let confidence: number | null = null;
+  if (typeof payload.confidence === 'number') confidence = payload.confidence;
+
+  const patch: Partial<typeof schema.pyRadarCandidates.$inferInsert> = {
+    companyName,
+    companyNameZh: identity.companyNameZh,
+    companyNameEn: identity.companyNameEn,
+    companyNameEditable: companyName,
+    normalizedName: identity.normalizedName,
+    nameIdentityKey: identity.nameIdentityKey,
+    candidateHash: identity.candidateHash,
+    website,
+    rootDomain: identity.rootDomain,
+    source: String(payload.source || 'discovery'),
+    sourceUrl: String(payload.sourceUrl || payload.source_url || website || '').trim() || null,
+    country,
+    countryIso: identity.countryIso,
+    countryDisplayName: identity.countryDisplayName,
+    city,
+    cityNormalized: identity.cityNormalized,
+    address: String(payload.address || '').trim() || null,
+    industry: String(payload.industry || '').trim() || null,
+    description: String(payload.description || '').trim() || null,
+    confidence,
+    tier: resolveCandidateTier(String(payload.tier || '')),
+    matchReasons: toJson(matchReasons.map((item) => String(item))),
+    dataGaps: toJson(dataGaps.map((item) => String(item))),
+    approachAngle: String(payload.approachAngle || '').trim() || null,
+    rawPayload: toJson(payload),
+    lastDiscoveredAt: now,
+    normalizedAt: now,
+    updatedAt: now,
+  };
+
+  if (created) {
+    patch.status = 'pending_enrichment';
+    patch.enrichmentStatus = 'pending';
+  } else if (candidate.status !== 'candidate' && candidate.status !== 'excluded') {
+    patch.status = 'pending_enrichment';
+    patch.enrichmentStatus = 'pending';
+    patch.enrichmentError = null;
+  }
+
+  getDb()
+    .update(schema.pyRadarCandidates)
+    .set(patch)
+    .where(eq(schema.pyRadarCandidates.id, candidate.id))
+    .run();
+  return { candidate: getCandidate(candidate.id)!, created };
+}
+
+export function deductMonthlyLeads(
+  inserted: number,
+  profileKey = 'default',
+): {
+  quotaDeducted: number;
+  quotaRemainingAfter: number;
+  unlimited: boolean;
+  disabled: boolean;
+} {
+  if (inserted <= 0) {
+    const settings = getOrCreateSettings(profileKey);
+    const remaining = settings.monthlyLeadsRemaining ?? UNLIMITED_LEADS;
+    return {
+      quotaDeducted: 0,
+      quotaRemainingAfter: remaining,
+      unlimited: remaining === UNLIMITED_LEADS,
+      disabled: false,
+    };
+  }
+
+  const settings = getOrCreateSettings(profileKey);
+  const remaining = settings.monthlyLeadsRemaining ?? UNLIMITED_LEADS;
+  if (remaining === UNLIMITED_LEADS) {
+    return {
+      quotaDeducted: 0,
+      quotaRemainingAfter: UNLIMITED_LEADS,
+      unlimited: true,
+      disabled: false,
+    };
+  }
+
+  const after = remaining - inserted;
+  getDb()
+    .update(schema.pyRadarDiscoverySettings)
+    .set({ monthlyLeadsRemaining: after, updatedAt: nowIso() })
+    .where(eq(schema.pyRadarDiscoverySettings.profileKey, profileKey))
+    .run();
+
+  let disabled = false;
+  if (after <= 0) {
+    if (isDiscoveryEnabled()) {
+      setDiscoveryEnabled(false);
+      disabled = true;
+    }
+  }
+
+  return {
+    quotaDeducted: inserted,
+    quotaRemainingAfter: after,
+    unlimited: false,
+    disabled,
+  };
 }
 
 export function clearStaleDiscoveryLock(settings: typeof schema.pyRadarDiscoverySettings.$inferSelect) {

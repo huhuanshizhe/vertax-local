@@ -1,6 +1,6 @@
 /**
- * Playwright — Nest API smoke (request) + UI route smoke (Chromium).
- * UI project needs Vite :3375 + Nest :18900; seed login via Nest client-user API.
+ * Playwright — Nest API smoke (request) + fullstack UI.
+ * Fullstack needs Vite :3375 + Nest :18900 (+ Redis/worker for async jobs).
  */
 const { defineConfig, devices } = require('@playwright/test');
 
@@ -8,7 +8,7 @@ module.exports = defineConfig({
   testDir: './tests/e2e',
   timeout: 60 * 1000,
   expect: { timeout: 10_000 },
-  retries: process.env.CI ? 2 : 0,
+  retries: process.env.CI ? 1 : 0,
   workers: 1,
   reporter: [
     ['list'],
@@ -27,9 +27,17 @@ module.exports = defineConfig({
       use: { ...devices['Desktop Chrome'] },
     },
     {
-      name: 'ui',
-      testMatch: /(?:ui-routes|knowledge-ui|list-detail-ui)\.spec\.ts$/,
-      use: { ...devices['Desktop Chrome'] },
+      name: 'ui-fullstack',
+      testMatch: /.*-fullstack\.ui\.spec\.ts$/,
+      timeout: 6 * 60 * 1000,
+      expect: { timeout: 30_000 },
+      use: {
+        ...devices['Desktop Chrome'],
+        screenshot: 'on',
+        video: 'retain-on-failure',
+        actionTimeout: 30_000,
+        navigationTimeout: 60_000,
+      },
     },
   ],
 });

@@ -7,6 +7,10 @@ import { closeDb } from '../src/db/index.js';
 import { toSqliteDatabaseUrl } from '../src/db/sqlite-path.js';
 import { AuthService, isAuthLicenseEnforced } from '../src/auth/auth.service.js';
 
+const stackUrl = process.env.VERTAX_STACK_DATABASE_URL || '';
+const stackDataDir = process.env.VERTAX_DATA_DIR || '';
+const stackMode = ['1', 'true', 'yes'].includes((process.env.VERTAX_STACK_DB || '').trim().toLowerCase());
+
 function prepareTempDb(): string {
   const dir = mkdtempSync(join(tmpdir(), 'vertax-node-auth-'));
   const path = join(dir, 'vertax.db');
@@ -42,8 +46,13 @@ describe('AuthService', () => {
   afterEach(() => {
     closeDb();
     if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
-    delete process.env.DATABASE_URL;
-    delete process.env.VERTAX_DATA_DIR;
+    if (stackMode && stackUrl) {
+      process.env.DATABASE_URL = stackUrl;
+      if (stackDataDir) process.env.VERTAX_DATA_DIR = stackDataDir;
+    } else {
+      delete process.env.DATABASE_URL;
+      delete process.env.VERTAX_DATA_DIR;
+    }
   });
 
   it('isAuthLicenseEnforced defaults true', () => {

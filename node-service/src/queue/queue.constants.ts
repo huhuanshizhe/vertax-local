@@ -10,6 +10,7 @@ export const JOB_NAMES = {
   RADAR_ENRICH: 'radar.enrich_candidate',
   OUTREACH_CONTACTS: 'outreach.search_prospect_contacts',
   OUTREACH_DOSSIER: 'outreach.generate_prospect_dossier',
+  OUTREACH_PACK: 'outreach.generate_outreach_pack',
   KB_PARSE: 'kb.parse_document',
   KB_EVIDENCE: 'kb.extract_document_evidences',
   COMPANY_PROFILE_UPDATE: 'company_profile.update_profile',

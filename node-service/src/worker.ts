@@ -3,6 +3,7 @@ import { config as loadEnv } from 'dotenv';
 import { resolve } from 'node:path';
 import { NestFactory } from '@nestjs/core';
 import { WorkerModule } from './worker.module.js';
+import { installProcessFileLogging } from './common/file-logger.js';
 import { getSqliteFilePath } from './db/index.js';
 import { runMigrations } from './db/migrate.js';
 
@@ -14,6 +15,9 @@ const PRESERVE_ENV_KEYS = [
   'VERTAX_LOG_DIR',
   'REDIS_URL',
   'VERTAX_DISABLE_QUEUE',
+  'VERTAX_ENFORCE_AUTH_LICENSE',
+  'VERTAX_STACK_DB',
+  'VERTAX_STACK_EXTERNAL',
   'WORKER_CONCURRENCY',
   'PORT',
   'BACKEND_PORT',
@@ -28,9 +32,10 @@ loadEnv({ path: resolve(process.cwd(), '../.env.local'), override: true });
 Object.assign(process.env, preservedEnv);
 
 async function bootstrap() {
+  const fileLogger = installProcessFileLogging('worker');
   runMigrations(getSqliteFilePath());
   const app = await NestFactory.createApplicationContext(WorkerModule, {
-    logger: ['error', 'warn', 'log'],
+    logger: fileLogger,
   });
   console.log(
     `[node-worker] ready queue=default concurrency=${process.env.WORKER_CONCURRENCY || 16} sqlite=${getSqliteFilePath()}`,

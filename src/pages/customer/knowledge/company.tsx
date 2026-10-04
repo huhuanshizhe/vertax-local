@@ -196,19 +196,20 @@ function mapProfile(data: PythonProfileResponse | null): CompanyProfileData | nu
 function mapContentToProfile(content: VersionContentResponse | null, baseProfile: CompanyProfileData | null, meta?: { createdAt?: string; updatedAt?: string }): CompanyProfileData | null {
   if (!content && !baseProfile) return null;
 
+  // 版本 content 可能是占位/不完整对象：缺字段时回退到当前档案行，避免空数组冲掉已有画像。
   return {
     id: baseProfile?.id || 'company-profile',
     companyName: content?.companyName ?? baseProfile?.companyName ?? null,
     companyIntro: content?.companyIntro ?? baseProfile?.companyIntro ?? null,
-    coreProducts: content?.coreProducts ?? [],
-    techAdvantages: content?.techAdvantages ?? [],
-    scenarios: content?.scenarios ?? [],
-    differentiators: content?.differentiators ?? [],
-    targetIndustries: content?.targetIndustries ?? [],
-    targetRegions: content?.targetRegions ?? [],
-    buyerPersonas: content?.buyerPersonas ?? [],
-    painPoints: content?.painPoints ?? [],
-    buyingTriggers: content?.buyingTriggers ?? [],
+    coreProducts: content?.coreProducts ?? baseProfile?.coreProducts ?? [],
+    techAdvantages: content?.techAdvantages ?? baseProfile?.techAdvantages ?? [],
+    scenarios: content?.scenarios ?? baseProfile?.scenarios ?? [],
+    differentiators: content?.differentiators ?? baseProfile?.differentiators ?? [],
+    targetIndustries: content?.targetIndustries ?? baseProfile?.targetIndustries ?? [],
+    targetRegions: content?.targetRegions ?? baseProfile?.targetRegions ?? [],
+    buyerPersonas: content?.buyerPersonas ?? baseProfile?.buyerPersonas ?? [],
+    painPoints: content?.painPoints ?? baseProfile?.painPoints ?? [],
+    buyingTriggers: content?.buyingTriggers ?? baseProfile?.buyingTriggers ?? [],
     lastAnalyzedAt: content?.lastAnalyzedAt ? new Date(content.lastAnalyzedAt) : baseProfile?.lastAnalyzedAt ?? null,
     aiModel: content?.aiModel ?? baseProfile?.aiModel ?? null,
     analysisSource: content?.analysisSource ?? baseProfile?.analysisSource ?? [],
@@ -319,11 +320,31 @@ export default function CompanyKnowledgePage() {
   const applyBootstrap = useCallback((bootstrap: CompanyBootstrapResponse, nextTarget?: SelectedVersionTarget | null) => {
     const previousBootstrap = bootstrapDataRef.current;
     const normalizedBootstrap = normalizeBootstrapResponse(bootstrap);
+    // 合并时勿用「缺字段的 partial」盖掉已有 versions/currentProfile（例如误把 /update 的 202 响应当 bootstrap）。
     const mergedBootstrap: CompanyBootstrapResponse = normalizeBootstrapResponse({
       ...previousBootstrap,
       ...normalizedBootstrap,
       pipelineStatus: normalizedBootstrap.pipelineStatus ?? previousBootstrap?.pipelineStatus ?? null,
       assets: normalizedBootstrap.assets ?? previousBootstrap?.assets ?? [],
+      currentProfile: normalizedBootstrap.currentProfile ?? previousBootstrap?.currentProfile ?? null,
+      versions:
+        Array.isArray(bootstrap?.versions) && bootstrap.versions.length > 0
+          ? bootstrap.versions
+          : previousBootstrap?.versions?.length
+            ? previousBootstrap.versions
+            : normalizedBootstrap.versions,
+      currentVersionId: normalizedBootstrap.currentVersionId ?? previousBootstrap?.currentVersionId ?? null,
+      currentVersion: normalizedBootstrap.currentVersion ?? previousBootstrap?.currentVersion ?? null,
+      latestVersion: normalizedBootstrap.latestVersion ?? previousBootstrap?.latestVersion ?? null,
+      latestProfileContent:
+        normalizedBootstrap.latestProfileContent ?? previousBootstrap?.latestProfileContent ?? null,
+      currentProfileContent:
+        normalizedBootstrap.currentProfileContent ?? previousBootstrap?.currentProfileContent ?? null,
+      updateStatus: normalizedBootstrap.updateStatus ?? previousBootstrap?.updateStatus ?? {
+        isAnalyzing: false,
+        startedAt: null,
+        error: null,
+      },
     });
     const mappedCurrentProfile = mapProfile(mergedBootstrap.currentProfile);
     const resolvedTarget = nextTarget ?? getDefaultSelectedTarget(mergedBootstrap);
@@ -390,9 +411,13 @@ export default function CompanyKnowledgePage() {
     onMessage: (payload) => {
       if (payload?.updateStatus && typeof payload.updateStatus.isAnalyzing === 'boolean') {
         setUpdateStatus(payload.updateStatus);
+        if (!payload.updateStatus.isAnalyzing) {
+          setIsAnalyzing(false);
+        }
       }
 
       if (payload.type === 'completed' || payload.type === 'failed' || payload.type === 'expired') {
+        setIsAnalyzing(false);
         void loadData(selectedTargetRef.current, { silent: true });
       }
     },
@@ -427,17 +452,69 @@ export default function CompanyKnowledgePage() {
         keepalive: true,
         body: JSON.stringify({ document_ids: idsToAnalyze }),
       });
-      const data = (await res.json()) as CompanyBootstrapResponse & { detail?: string; error?: string };
+      const data = (await res.json()) as {
+        accepted?: boolean;
+        detail?: string;
+        error?: string;
+        updateStatus?: UpdateStatusResponse;
+      };
       if (res.status === 409) {
         applyBootstrap(await fetchBootstrap(), selectedTargetRef.current);
         throw new Error(data.detail || '企业档案正在更新中，请稍后再试');
       }
       if (!res.ok) throw new Error(data.detail || data.error || 'AI分析失败');
       setSelectedAssetIds([]);
-      applyBootstrap(data, selectedTargetRef.current);
+      // Nest/Python：/update 应返回 bootstrap + accepted；若旧后端只回 taskId 则再拉一次。
+      const payload = data as CompanyBootstrapResponse & { accepted?: boolean; updateStatus?: UpdateStatusResponse };
+      if (payload.currentProfile || Array.isArray(payload.versions)) {
+        applyBootstrap(
+          {
+            ...payload,
+            updateStatus: payload.updateStatus ?? {
+              isAnalyzing: true,
+              startedAt: new Date().toISOString(),
+              error: null,
+            },
+          },
+          selectedTargetRef.current,
+        );
+      } else {
+        const bootstrap = await fetchBootstrap();
+        applyBootstrap(
+          {
+            ...bootstrap,
+            updateStatus: {
+              ...(bootstrap.updateStatus || { isAnalyzing: true, startedAt: new Date().toISOString(), error: null }),
+              isAnalyzing: true,
+              error: null,
+            },
+          },
+          selectedTargetRef.current,
+        );
+      }
+
+      // SSE 可能未接通时的兜底：轮询 bootstrap，直到分析结束再刷新列表。
+      void (async () => {
+        const deadline = Date.now() + 12 * 60_000;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 2500));
+          try {
+            const boot = await fetchBootstrap();
+            if (!boot.updateStatus?.isAnalyzing) {
+              setIsAnalyzing(false);
+              applyBootstrap(boot, { kind: 'latest' });
+              return;
+            }
+            setUpdateStatus(boot.updateStatus);
+          } catch {
+            /* keep waiting */
+          }
+        }
+        setIsAnalyzing(false);
+        void loadData({ kind: 'latest' }, { silent: true });
+      })();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'AI分析失败');
-    } finally {
       setIsAnalyzing(false);
     }
   };
@@ -680,11 +757,16 @@ export default function CompanyKnowledgePage() {
     return () => window.removeEventListener('scroll', updateActiveSection);
   }, []);
 
-  const completeness = calculateProfileCompleteness(displayProfile);
   const analyzedAssetCount = selectedAssetIds.length > 0 ? selectedAssetIds.length : assets.length;
   const displayPipelineStatus = pipelineStatus;
   const hasPrerequisites = assets.length >= 1;
   const analyzingStartedAt = updateStatus?.startedAt ? new Date(updateStatus.startedAt) : null;
+  // 已有版本或当前档案有内容时，始终进工作台（分析中也不掉回「准备生成」空页）
+  const hasVersionList = versions.length > 0;
+  const showProfileWorkspace =
+    hasVersionList || hasProfileContent(currentProfile) || hasProfileContent(profile) || hasProfileContent(displayProfile);
+  const workspaceProfile = displayProfile ?? currentProfile ?? profile;
+  const completeness = calculateProfileCompleteness(workspaceProfile);
   const canActivateSelected = Boolean(
     (selectedTarget?.kind === 'latest' && latestVersionId && latestVersionId !== currentVersionId) ||
       (selectedTarget?.kind === 'history' && selectedTarget.id !== currentVersionId),
@@ -695,7 +777,7 @@ export default function CompanyKnowledgePage() {
 
     const canGenerate = analyzedAssetCount >= 1;
 
-    if (!profile || !profile.companyName) {
+    if (!showProfileWorkspace) {
       return {
         label: isGlobalAnalyzing ? '正在生成企业档案' : '生成企业档案',
         onClick: handleAnalyze,
@@ -760,7 +842,7 @@ export default function CompanyKnowledgePage() {
           </div>
         )}
 
-        {(!profile || !profile.companyName) && (
+        {!showProfileWorkspace && (
           <EmptyProfileState
             hasPrerequisites={Boolean(hasPrerequisites)}
             pipelineStatus={displayPipelineStatus}
@@ -772,12 +854,12 @@ export default function CompanyKnowledgePage() {
           />
         )}
 
-        {profile && profile.companyName && (
+        {showProfileWorkspace && workspaceProfile && (
           <div className="grid grid-cols-[200px_1fr_300px] items-start gap-5">
             <ProfileSidebar activeNav={activeNav} completeness={completeness} onNavClick={handleNavClick} />
 
             <ProfileMainContent
-              profile={displayProfile!}
+              profile={workspaceProfile}
               isReadOnly={false}
               editingSection={editingSection}
               editBuffer={editBuffer}

@@ -17,6 +17,8 @@ import {
   serializeDiscoveryRun,
   serializeEnrichmentRun,
 } from './radar.serialize.js';
+import { executeDiscoveryRun } from './discovery-run.js';
+import { executeEnrichmentRun } from './enrichment-run.js';
 
 @Injectable()
 export class RadarService {
@@ -246,49 +248,73 @@ export class RadarService {
   }
 
   async handleDiscoverJob(job: Job) {
-    const runId = String(job.data.runId || '');
-    const lockToken = String(job.data.lockToken || '');
-    this.logger.log(`radar discover job runId=${runId}`);
+    const profileKey = String(job.data.profileKey || 'default');
+    let runId = String(job.data.runId || '');
+    let lockToken = String(job.data.lockToken || '');
+    const triggerSource = String(job.data.triggerSource || 'scheduler');
+    let settings = repo.getOrCreateSettings(profileKey);
+    let failedError: string | null = null;
+
     try {
+      if (!runId || !lockToken) {
+        if (repo.quotaBlocksDiscovery(profileKey)) {
+          return { ok: false, skipped: true, reason: 'quota_exhausted' };
+        }
+        repo.clearStaleDiscoveryLock(settings);
+        settings = repo.getOrCreateSettings(profileKey);
+        if (settings.discoveryLockToken) {
+          return { ok: false, skipped: true, reason: 'discovery_locked' };
+        }
+        lockToken = randomUUID().replace(/-/g, '');
+        const run = repo.createDiscoveryRun(profileKey, triggerSource, { profileKey });
+        runId = run.id;
+        repo.acquireDiscoveryLock(settings.id, lockToken);
+        repo.markDiscoveryRun(runId, { status: 'queued', taskId: String(job.id) });
+      }
+
+      const freshSettings = repo.getOrCreateSettings(profileKey);
+      if (freshSettings.discoveryLockToken !== lockToken) {
+        throw new Error('discovery lock lost');
+      }
+
       repo.markDiscoveryRun(runId, { status: 'running', taskId: String(job.id) });
-      // 完整发现流水线由 Python worker 或后续 Node 实现；此处标记完成以便 UI 不卡住。
-      repo.markDiscoveryRun(runId, { status: 'completed', stats: { stub: true, node: true } });
+      const stats = await executeDiscoveryRun({ runId, lockToken, profileKey });
+      return { ok: true, runId, stats };
     } catch (err) {
-      repo.markDiscoveryRun(runId, {
-        status: 'failed',
-        error: err instanceof Error ? err.message : String(err),
-      });
+      failedError = err instanceof Error ? err.message : String(err);
+      if (runId) {
+        const existing = repo.getDiscoveryRun(runId);
+        if (existing && existing.status !== 'failed' && existing.status !== 'completed') {
+          repo.markDiscoveryRun(runId, { status: 'failed', error: failedError });
+        }
+      }
       throw err;
     } finally {
-      const settings = repo.getOrCreateSettings(String(job.data.profileKey || 'default'));
+      settings = repo.getOrCreateSettings(profileKey);
       if (settings.discoveryLockToken === lockToken) {
-        repo.releaseDiscoveryLock(settings.id);
+        repo.releaseDiscoveryLock(settings.id, { error: failedError });
       }
     }
-    return { ok: true, runId };
   }
 
   async handleEnrichJob(job: Job) {
     const runId = String(job.data.runId || '');
     const candidateId = String(job.data.candidateId || '');
+    const mode = String(job.data.mode || 'merge');
     const lockToken = String(job.data.lockToken || '');
+    const taskId = String(job.id || job.data.taskId || '');
     this.logger.log(`radar enrich job candidateId=${candidateId}`);
-    try {
-      repo.markEnrichmentRun(runId, { status: 'running', taskId: String(job.id) });
-      repo.markEnrichmentRun(runId, { status: 'completed', stats: { stub: true, node: true } });
-      repo.releaseEnrichmentLock(candidateId, { status: 'completed' });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      repo.markEnrichmentRun(runId, { status: 'failed', error: msg });
-      repo.releaseEnrichmentLock(candidateId, { error: msg, status: 'failed' });
-      throw err;
-    } finally {
-      const c = repo.getCandidate(candidateId);
-      if (c?.enrichmentLockToken === lockToken) {
-        /* lock cleared in releaseEnrichmentLock */
-      }
+    if (!candidateId) {
+      return { ok: false, skipped: true, reason: 'missing candidateId' };
     }
-    return { ok: true, candidateId };
+    const stats = await executeEnrichmentRun({
+      runId: runId || undefined,
+      candidateId,
+      mode,
+      taskId,
+      lockToken: lockToken || undefined,
+    });
+    return { ok: true, candidateId, ...stats };
   }
 }
 

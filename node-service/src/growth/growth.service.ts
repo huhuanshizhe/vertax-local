@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { badRequest, notFound } from '../common/errors.js';
@@ -6,6 +6,7 @@ import { nowIso, parseJson, toJson } from '../common/json.js';
 import { getDb, schema } from '../db/index.js';
 import { JobsService } from '../queue/jobs.service.js';
 import { JOB_NAMES } from '../queue/queue.constants.js';
+import { syncTopicClusterFromKnowledge } from './topic-sync.js';
 
 const PROFILE_KEY = 'default';
 const DEFAULT_TOPIC_CONTENT = {
@@ -25,6 +26,7 @@ const DEFAULT_TOPIC_CONTENT = {
 
 @Injectable()
 export class GrowthService {
+  private readonly logger = new Logger(GrowthService.name);
   private syncState = new Map<string, { isSyncing: boolean; error?: string; taskId?: string }>();
 
   constructor(@Inject(JobsService) private readonly jobs: JobsService) {}
@@ -103,37 +105,57 @@ export class GrowthService {
     return this.getTopics();
   }
 
-  async syncFromKnowledge(body: { profileKey?: string; force?: boolean }) {
+  async syncFromKnowledge(body: {
+    profileKey?: string;
+    force?: boolean;
+    focus_segment?: string | null;
+    focusSegment?: string | null;
+    evidence_ids?: string[];
+    evidenceIds?: string[];
+  }) {
     const key = body.profileKey || PROFILE_KEY;
     const state = this.syncState.get(key) || { isSyncing: false };
     if (state.isSyncing && !body.force) badRequest('主题同步正在进行中');
-    const { id: taskId } = await this.jobs.enqueue(JOB_NAMES.GROWTH_SYNC_TOPICS, { profileKey: key }, { jobId: `growth-sync-${key}` });
+    const focusSegment = body.focusSegment ?? body.focus_segment ?? null;
+    const evidenceIds = body.evidenceIds ?? body.evidence_ids;
+    const { id: taskId } = await this.jobs.enqueue(
+      JOB_NAMES.GROWTH_SYNC_TOPICS,
+      { profileKey: key, focusSegment, evidenceIds },
+      { jobId: `growth-sync-${key}` },
+    );
     this.syncState.set(key, { isSyncing: true, taskId: String(taskId) });
     const topic = this.getTopics();
     return { ...topic, accepted: true, queuedAt: nowIso(), taskId, requestId: taskId };
   }
 
-  async handleSyncJob(profileKey: string) {
-    const row = this.ensureTopicCluster();
-    const content = parseJson<Record<string, unknown>>(row.content, DEFAULT_TOPIC_CONTENT);
-    const evidenceCount = getDb().select({ c: sql<number>`count(*)` }).from(schema.evidence).get()?.c ?? 0;
-    const merged = {
-      ...content,
-      lastSyncedAt: nowIso(),
-      evidenceIds: [],
-      topicCluster: {
-        ...(content.topicCluster as Record<string, unknown>),
-        name: (content.topicCluster as { name?: string })?.name || '知识库同步',
-      },
-      meta: { evidenceCount },
-    };
-    getDb()
-      .update(schema.growthTopicClusters)
-      .set({ content: toJson(merged), updatedAt: nowIso() })
-      .where(eq(schema.growthTopicClusters.id, row.id))
-      .run();
-    this.syncState.set(profileKey, { isSyncing: false, taskId: undefined });
-    return { success: true, profileKey };
+  async handleSyncJob(
+    profileKey: string,
+    opts?: { focusSegment?: string | null; evidenceIds?: string[] },
+  ) {
+    const key = profileKey || PROFILE_KEY;
+    try {
+      const payload = await syncTopicClusterFromKnowledge({
+        focusSegment: opts?.focusSegment,
+        evidenceIds: opts?.evidenceIds,
+      });
+      const row = this.ensureTopicCluster();
+      getDb()
+        .update(schema.growthTopicClusters)
+        .set({
+          content: toJson(payload.content),
+          sourceMeta: toJson(payload.source_meta),
+          updatedAt: nowIso(),
+        })
+        .where(eq(schema.growthTopicClusters.id, row.id))
+        .run();
+      this.syncState.set(key, { isSyncing: false, taskId: undefined, error: undefined });
+      return { success: true, profileKey: key, evidenceCount: payload.source_meta.evidenceCount };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(`growth topic sync failed: ${message}`);
+      this.syncState.set(key, { isSyncing: false, taskId: undefined, error: message });
+      throw err;
+    }
   }
 
   listPlans(query: { status?: string; limit?: number }) {
