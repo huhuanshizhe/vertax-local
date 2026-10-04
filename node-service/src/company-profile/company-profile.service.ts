@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { desc, eq, inArray } from 'drizzle-orm';
+import { desc, eq, inArray, or } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import { badRequest, conflict, notFound } from '../common/errors.js';
 import { nowIso, parseJson, toJson } from '../common/json.js';
@@ -9,6 +9,11 @@ import { JOB_NAMES } from '../queue/queue.constants.js';
 
 const PROFILE_KEY = 'default';
 const EMPTY_JSON = '[]';
+
+/** 与 Python `_is_analyzable_document` 一致：parse_status == done 或 status == ready。 */
+function analyzableDocumentWhere() {
+  return or(eq(schema.kbDocuments.parseStatus, 'done'), eq(schema.kbDocuments.status, 'ready'));
+}
 
 function emptyProfileFields() {
   return {
@@ -161,7 +166,7 @@ export class CompanyProfileService {
         parseStatus: schema.kbDocuments.parseStatus,
       })
       .from(schema.kbDocuments)
-      .where(eq(schema.kbDocuments.parseStatus, 'finished'))
+      .where(analyzableDocumentWhere())
       .orderBy(desc(schema.kbDocuments.updatedAt))
       .all();
     return rows.map((r) => ({
@@ -208,7 +213,7 @@ export class CompanyProfileService {
       sourceDocs = db
         .select({ id: schema.kbDocuments.id })
         .from(schema.kbDocuments)
-        .where(eq(schema.kbDocuments.parseStatus, 'finished'))
+        .where(analyzableDocumentWhere())
         .limit(5)
         .all()
         .map((r) => r.id);

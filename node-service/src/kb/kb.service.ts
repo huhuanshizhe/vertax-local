@@ -12,6 +12,12 @@ import { JOB_NAMES } from '../queue/queue.constants.js';
 import { mapChunk, mapDocument, mapEvidence, mapGroup } from './kb.mapper.js';
 import { RagService } from './rag.service.js';
 import { RemoteParserClient } from './remote-parser.client.js';
+import {
+  buildUrlHash,
+  deriveTitleFromUrl,
+  discoverPages,
+  normalizeUrl,
+} from './web-discover.js';
 
 const DEFAULT_DOC_STATUS = {
   uploadStatus: 'ready',
@@ -448,7 +454,38 @@ export class KbService {
       .run();
 
     let text = row.contentText || '';
-    if (!text && row.sourceFilePath) {
+    let titlePatch: string | null = null;
+    if (!text && row.sourceType === 'web_page' && row.sourceUri) {
+      const fetched = await this.parser.fetchUrl(row.sourceUri);
+      if (!fetched.success) {
+        db.update(schema.kbDocuments)
+          .set({
+            parseStatus: 'failed',
+            status: 'failed',
+            errorMessage: fetched.error || '网页抓取失败',
+            updatedAt: nowIso(),
+          })
+          .where(eq(schema.kbDocuments.id, documentId))
+          .run();
+        if (row.groupId) this.recomputeGroup(row.groupId);
+        return { success: false, error: fetched.error };
+      }
+      text = fetched.content || '';
+      if (fetched.title?.trim()) titlePatch = fetched.title.trim().slice(0, 200);
+      if (text.trim().length < 200) {
+        db.update(schema.kbDocuments)
+          .set({
+            parseStatus: 'failed',
+            status: 'failed',
+            errorMessage: '页面内容过短或低价值',
+            updatedAt: nowIso(),
+          })
+          .where(eq(schema.kbDocuments.id, documentId))
+          .run();
+        if (row.groupId) this.recomputeGroup(row.groupId);
+        return { success: false, error: '页面内容过短或低价值' };
+      }
+    } else if (!text && row.sourceFilePath) {
       const parsed = await this.parser.parseFile(row.sourceFilePath);
       if (!parsed.success) {
         db.update(schema.kbDocuments)
@@ -460,6 +497,7 @@ export class KbService {
           })
           .where(eq(schema.kbDocuments.id, documentId))
           .run();
+        if (row.groupId) this.recomputeGroup(row.groupId);
         return { success: false, error: parsed.error };
       }
       text = parsed.text;
@@ -469,6 +507,7 @@ export class KbService {
         .set({ parseStatus: 'failed', status: 'failed', errorMessage: '未提取到正文', updatedAt: nowIso() })
         .where(eq(schema.kbDocuments.id, documentId))
         .run();
+      if (row.groupId) this.recomputeGroup(row.groupId);
       return { success: false, error: '未提取到正文' };
     }
 
@@ -493,26 +532,37 @@ export class KbService {
       });
     }
 
+    // 与 Python KB 一致：parse/summarize/merge → done，整体 status → ready，证据进入 queued
     db.update(schema.kbDocuments)
       .set({
         contentText: text,
-        parseStatus: 'finished',
-        summarizeStatus: 'finished',
-        mergeStatus: 'finished',
+        ...(titlePatch ? { title: titlePatch } : {}),
+        parseStatus: 'done',
+        summarizeStatus: 'done',
+        mergeStatus: 'done',
         status: 'ready',
         progress: 1,
         chunkCount: chunks.length,
-        evidenceStatus: 'pending',
+        evidenceStatus: 'queued',
         updatedAt: nowIso(),
       })
       .where(eq(schema.kbDocuments.id, documentId))
       .run();
-    await this.jobs.enqueue(JOB_NAMES.KB_EVIDENCE, { documentId }, { jobId: `kb-evidence-${documentId}` });
+    if (row.groupId) this.recomputeGroup(row.groupId);
+    await this.jobs.enqueue(
+      JOB_NAMES.KB_EVIDENCE,
+      { documentId },
+      { jobId: `kb-evidence-${documentId}-${Date.now()}` },
+    );
     return { success: true, chunks: chunks.length };
   }
 
   async enqueueEvidence(documentId: string) {
-    await this.jobs.enqueue(JOB_NAMES.KB_EVIDENCE, { documentId }, { jobId: `kb-evidence-${documentId}` });
+    await this.jobs.enqueue(
+      JOB_NAMES.KB_EVIDENCE,
+      { documentId },
+      { jobId: `kb-evidence-${documentId}-${Date.now()}` },
+    );
     return { documentId, queued: true };
   }
 
@@ -520,8 +570,9 @@ export class KbService {
     const db = getDb();
     const doc = db.select().from(schema.kbDocuments).where(eq(schema.kbDocuments.id, documentId)).get();
     if (!doc) return { skipped: true };
+    // Python：queued/extracting → ready（无 finished/processing）
     db.update(schema.kbDocuments)
-      .set({ evidenceStatus: 'processing', updatedAt: nowIso() })
+      .set({ evidenceStatus: 'extracting', updatedAt: nowIso() })
       .where(eq(schema.kbDocuments.id, documentId))
       .run();
     const chunks = db
@@ -553,7 +604,7 @@ export class KbService {
     }
     db.update(schema.kbDocuments)
       .set({
-        evidenceStatus: 'finished',
+        evidenceStatus: 'ready',
         evidenceCount: count,
         evidenceExtractedAt: nowIso(),
         updatedAt: nowIso(),
@@ -630,13 +681,17 @@ export class KbService {
       for (const d of docs) docMeta.set(d.id, { fileName: d.fileName, title: d.title });
     }
 
+    // 与 Python 统计一致：已解析（parse done / status ready）且证据尚未 ready
     const pendingExtractionCount =
       db
         .select({ c: sql<number>`count(*)` })
         .from(schema.kbDocuments)
         .where(
           and(
-            eq(schema.kbDocuments.parseStatus, 'ready'),
+            or(
+              eq(schema.kbDocuments.parseStatus, 'done'),
+              eq(schema.kbDocuments.status, 'ready'),
+            ),
             sql`COALESCE(${schema.kbDocuments.evidenceStatus}, 'untracked') <> 'ready'`,
             eq(schema.kbDocuments.isDuplicateUpload, false),
           ),
@@ -744,56 +799,154 @@ export class KbService {
     return this.rag.search(q, limit ?? 10);
   }
 
-  webImport(body: { url?: string; max_pages?: number }) {
-    const url = String(body.url || '').trim();
-    if (!url) badRequest('url 不能为空');
+  async webImport(body: { url?: string; max_pages?: number }) {
+    const raw = String(body.url || '').trim();
+    if (!raw) badRequest('url 不能为空');
+    if (raw.length > 2048) badRequest('url 过长');
+    const maxPages = Math.min(1000, Math.max(5, Number(body.max_pages || 500)));
+    let normalizedRoot: string;
+    try {
+      normalizedRoot = normalizeUrl(raw);
+    } catch {
+      badRequest('url 无效');
+    }
+    const groupHash = buildUrlHash(normalizedRoot);
+    const db = getDb();
+    const existing = db
+      .select()
+      .from(schema.kbGroups)
+      .where(and(eq(schema.kbGroups.groupType, 'web_import'), eq(schema.kbGroups.groupHash, groupHash)))
+      .get();
+    if (existing) {
+      this.recomputeGroup(existing.id);
+      const group = db.select().from(schema.kbGroups).where(eq(schema.kbGroups.id, existing.id)).get()!;
+      const existingJob = db
+        .select()
+        .from(schema.kbWebImportJobs)
+        .where(eq(schema.kbWebImportJobs.groupId, group.id))
+        .orderBy(desc(schema.kbWebImportJobs.createdAt))
+        .get();
+      return {
+        success: true,
+        task_id: existingJob?.id ?? null,
+        group_id: group.id,
+        batch_id: existingJob?.batchId ?? group.id,
+        discovered_pages: group.sourceCount,
+        method: 'duplicate',
+        message: 'Web import group already exists.',
+        estimated_time_seconds: 0,
+        duplicate: true,
+      };
+    }
+
+    let { urls, method } = await discoverPages(normalizedRoot, maxPages);
+    if (!urls.length) {
+      urls = [normalizedRoot];
+      method = 'root_fallback';
+    }
+
     const now = nowIso();
-    const groupId = randomUUID().replace(/-/g, '').slice(0, 32);
-    const jobId = randomUUID().replace(/-/g, '').slice(0, 32);
-    getDb()
-      .insert(schema.kbGroups)
+    const groupId = randomUUID();
+    const batchId = randomUUID();
+    const jobId = randomUUID();
+    const title = deriveTitleFromUrl(normalizedRoot);
+
+    db.insert(schema.kbGroups)
       .values({
         id: groupId,
         groupType: 'web_import',
-        groupHash: createHash('sha256').update(url).digest('hex').slice(0, 32),
-        title: url,
-        sourceCount: 1,
+        groupHash,
+        title,
+        rootSourceUri: normalizedRoot,
+        normalizedSourceUri: normalizedRoot,
+        sourceCount: urls.length,
         readyCount: 0,
         failedCount: 0,
-        processingCount: 1,
-        status: 'processing',
+        processingCount: urls.length,
+        status: 'pending',
+        metadataJson: toJson({
+          batch_id: batchId,
+          root_url: normalizedRoot,
+          requested_max_pages: maxPages,
+        }),
         createdAt: now,
         updatedAt: now,
       })
       .run();
-    getDb()
-      .insert(schema.kbWebImportJobs)
+
+    const items: Array<{ url: string; status: string; document_id: string | null }> = [];
+    for (const pageUrl of urls) {
+      const dup = db.select().from(schema.kbDocuments).where(eq(schema.kbDocuments.sourceUri, pageUrl)).get();
+      if (dup) {
+        items.push({ url: pageUrl, status: 'duplicate', document_id: dup.id });
+        continue;
+      }
+      const doc = this.createDocument({
+        title: deriveTitleFromUrl(pageUrl),
+        group_id: groupId,
+        group_type: 'web_import',
+        group_hash: groupHash,
+        source_type: 'web_page',
+        source_uri: pageUrl,
+        mime_type: 'text/html',
+        source_metadata_json: {
+          crawl_batch_id: batchId,
+          root_url: normalizedRoot,
+          source_kind: 'web_import',
+        },
+      });
+      db.update(schema.kbDocuments)
+        .set({
+          uploadStatus: 'uploaded',
+          parseStatus: 'pending',
+          summarizeStatus: 'pending',
+          mergeStatus: 'done',
+          status: 'uploaded',
+          progress: 0,
+          errorMessage: null,
+          updatedAt: nowIso(),
+        })
+        .where(eq(schema.kbDocuments.id, doc.id as string))
+        .run();
+      items.push({ url: pageUrl, status: 'pending', document_id: String(doc.id) });
+    }
+
+    db.insert(schema.kbWebImportJobs)
       .values({
         id: jobId,
         groupId,
-        batchId: randomUUID().slice(0, 8),
-        rootUrl: url,
-        status: 'queued',
-        totalPages: body.max_pages || 50,
+        batchId,
+        rootUrl: normalizedRoot,
+        status: 'pending',
+        totalPages: urls.length,
         processedPages: 0,
+        metadataJson: toJson({
+          discovery_method: method,
+          max_pages_requested: maxPages,
+          items,
+        }),
         createdAt: now,
         updatedAt: now,
       })
       .run();
+
+    this.recomputeGroup(groupId);
+
     return {
       success: true,
       task_id: jobId,
       group_id: groupId,
-      batch_id: jobId.slice(0, 8),
-      discovered_pages: 1,
-      method: 'node-stub',
-      message: '网页导入任务已创建',
-      estimated_time_seconds: 60,
+      batch_id: batchId,
+      discovered_pages: urls.length,
+      method,
+      message: `Web import queued. Processing ${urls.length} pages in background.`,
+      estimated_time_seconds: Math.max(1, Math.ceil(urls.length / 20)),
       duplicate: false,
     };
   }
 
   webImportStatus(batchId?: string, groupIdOrTaskId?: string) {
+    if (!batchId && !groupIdOrTaskId) badRequest('taskId or batchId or groupId required');
     const db = getDb();
     let job =
       batchId != null
@@ -801,27 +954,123 @@ export class KbService {
         : undefined;
     if (!job && groupIdOrTaskId) {
       job =
-        db.select().from(schema.kbWebImportJobs).where(eq(schema.kbWebImportJobs.groupId, groupIdOrTaskId)).get() ||
-        db.select().from(schema.kbWebImportJobs).where(eq(schema.kbWebImportJobs.id, groupIdOrTaskId)).get();
+        db.select().from(schema.kbWebImportJobs).where(eq(schema.kbWebImportJobs.id, groupIdOrTaskId)).get() ||
+        db.select().from(schema.kbWebImportJobs).where(eq(schema.kbWebImportJobs.groupId, groupIdOrTaskId)).get();
     }
-    if (!job) notFound('导入任务不存在');
-    const total = job.totalPages || 0;
-    const processed = job.processedPages || 0;
-    const progress = total > 0 ? Math.min(1, processed / total) : 0;
-    // Align with Python KBWebImportStatusResponse (snake_case fields frontend expects)
+
+    let group =
+      groupIdOrTaskId != null
+        ? db.select().from(schema.kbGroups).where(eq(schema.kbGroups.id, groupIdOrTaskId)).get()
+        : undefined;
+    if (!group && job?.groupId) {
+      group = db.select().from(schema.kbGroups).where(eq(schema.kbGroups.id, job.groupId)).get();
+    }
+    if (!group) notFound('导入任务不存在');
+
+    this.recomputeGroup(group.id);
+    group = db.select().from(schema.kbGroups).where(eq(schema.kbGroups.id, group.id)).get()!;
+    const documents = db
+      .select()
+      .from(schema.kbDocuments)
+      .where(eq(schema.kbDocuments.groupId, group.id))
+      .all();
+
+    const isDup = (d: (typeof documents)[0]) => Boolean(d.isDuplicateUpload) || d.status === 'duplicate';
+    const active = documents.filter((d) => !isDup(d));
+    const queuedPages = active.filter((d) => d.status === 'queued' || d.parseStatus === 'queued').length;
+    const processingPages = active.filter(
+      (d) => d.status === 'processing' || d.parseStatus === 'processing',
+    ).length;
+    const duplicatePages = documents.filter(isDup).length;
+    const processed = group.readyCount + group.failedCount;
+
+    let progress = 0;
+    if (documents.length) {
+      let totalProgress = 0;
+      for (const document of documents) {
+        let docProgress = Number(document.progress || 0);
+        // Nest docs use 0–1; Python UI expects 0–100 average
+        if (docProgress > 0 && docProgress <= 1) docProgress = docProgress * 100;
+        if (docProgress <= 0) {
+          if (document.status === 'ready' || document.status === 'failed') docProgress = 100;
+          else if (document.status === 'processing') docProgress = 10;
+        }
+        totalProgress += Math.max(0, Math.min(docProgress, 100));
+      }
+      progress = Math.round(totalProgress / documents.length);
+    }
+
+    if (job) {
+      db.update(schema.kbWebImportJobs)
+        .set({
+          status: group.status,
+          processedPages: processed,
+          updatedAt: nowIso(),
+        })
+        .where(eq(schema.kbWebImportJobs.id, job.id))
+        .run();
+    }
+
+    const metadata = parseJson<Record<string, unknown>>(group.metadataJson, {});
+    const batch =
+      String(metadata.batch_id || '') || job?.batchId || '';
+
     return {
-      id: job.id,
-      job_id: job.id,
-      group_id: job.groupId,
-      batch_id: job.batchId,
-      status: job.status,
-      total_pages: total,
+      id: group.id,
+      group_id: group.id,
+      batch_id: batch,
+      status: group.status,
+      total_pages: group.sourceCount,
       processed_pages: processed,
+      queued_pages: queuedPages,
+      processing_pages: processingPages,
+      ready_pages: group.readyCount,
+      failed_pages: group.failedCount,
+      duplicate_pages: duplicatePages,
       progress,
-      queued_pages: Math.max(0, total - processed),
-      created_at: job.createdAt,
-      updated_at: job.updatedAt,
+      created_at: group.createdAt,
+      updated_at: group.updatedAt,
+      metadata,
     };
+  }
+
+  /** Recompute kb_groups counters/status from member documents (Python recompute_group). */
+  recomputeGroup(groupId: string) {
+    const db = getDb();
+    const group = db.select().from(schema.kbGroups).where(eq(schema.kbGroups.id, groupId)).get();
+    if (!group) return null;
+    const docs = db.select().from(schema.kbDocuments).where(eq(schema.kbDocuments.groupId, groupId)).all();
+    const isDup = (d: (typeof docs)[0]) => Boolean(d.isDuplicateUpload) || d.status === 'duplicate';
+    const active = docs.filter((d) => !isDup(d));
+    const readyCount = active.filter((d) => d.status === 'ready').length;
+    const failedCount = active.filter((d) => d.status === 'failed').length;
+    const processingCount = active.filter(
+      (d) =>
+        d.status === 'processing' ||
+        d.status === 'uploaded' ||
+        d.parseStatus === 'pending' ||
+        d.parseStatus === 'queued' ||
+        d.parseStatus === 'processing',
+    ).length;
+    let status = 'pending';
+    if (active.length === 0) status = readyCount || docs.length ? 'ready' : 'pending';
+    else if (readyCount === active.length) status = 'ready';
+    else if (failedCount === active.length) status = 'failed';
+    else if (readyCount + failedCount === active.length) status = 'partial_failed';
+    else if (processingCount > 0) status = 'processing';
+    else status = 'pending';
+
+    db.update(schema.kbGroups)
+      .set({
+        readyCount,
+        failedCount,
+        processingCount: Math.max(0, active.length - readyCount - failedCount),
+        status,
+        updatedAt: nowIso(),
+      })
+      .where(eq(schema.kbGroups.id, groupId))
+      .run();
+    return db.select().from(schema.kbGroups).where(eq(schema.kbGroups.id, groupId)).get();
   }
 
   resolveSourceFile(documentId: string): {

@@ -15,7 +15,9 @@
     "lint": "oxlint src/ test/",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "vitest run --config ./vitest.config.e2e.ts"
+    "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
+    "test:e2e:pipeline": "vitest run --config ./vitest.config.e2e.ts --project pipeline",
+    "gen:kb-fixtures": "node scripts/gen-kb-fixtures.mjs"
   },
   "dependencies": {
     "@langchain/core": "^1.2.14",

@@ -175,6 +175,7 @@ portable/*
 !portable/*.bat
 /models
 /data
+/logs
 
 # Python (skills / portable)
 *.pid
@@ -193,3 +194,4 @@ pyproject.toml
 
 
 node-service/dist
+node-service/test/fixtures

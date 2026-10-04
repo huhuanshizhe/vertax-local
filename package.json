@@ -23,6 +23,7 @@
     "test:api": "pnpm run test:node:e2e",
     "test:node": "pnpm --dir node-service test",
     "test:node:e2e": "pnpm --dir node-service test:e2e",
+    "test:node:e2e:pipeline": "pnpm --dir node-service test:e2e:pipeline",
     "test:e2e": "playwright test",
     "test:all": "pnpm run test:node && pnpm run test:node:e2e && pnpm run test:e2e",
     "test:ci": "pnpm run test:node && pnpm run test:node:e2e"

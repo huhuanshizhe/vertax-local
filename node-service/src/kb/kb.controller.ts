@@ -103,7 +103,7 @@ export class KbController {
   }
 
   @Post('/web-import')
-  webImport(@Body() body: { url?: string; max_pages?: number }) {
+  async webImport(@Body() body: { url?: string; max_pages?: number }) {
     return this.service.webImport(body);
   }
 

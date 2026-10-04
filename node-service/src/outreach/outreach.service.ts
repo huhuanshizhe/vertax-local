@@ -413,9 +413,10 @@ export class OutreachService {
       );
     }
     const taskId = randomUUID();
-    const status = beginJobState(companyId, 'outreachPack', String(taskId));
-    // 外联包生成暂无独立队列任务；占位写入 job state，完整 AI 流水线后续接入。
+    beginJobState(companyId, 'outreachPack', String(taskId));
+    // 外联包生成暂无独立队列任务；同步占位完成，完整 AI 流水线后续接入。
     void userId;
+    const status = completeJobState(companyId, 'outreachPack', {});
     return {
       ok: true,
       accepted: true,

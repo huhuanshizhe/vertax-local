@@ -138,6 +138,14 @@ describe('SocialService', () => {
     const scheduled = svc.patchGenerated(gcId, { scheduledAt: '2026-10-09T12:00:00+08:00' });
     expect(scheduled.scheduledAt).toContain('2026-10-09');
 
+    // 帖子详情：通过 / 不发布（reviewStatus）
+    const approved = svc.patchGenerated(gcId, { reviewStatus: 'approved' });
+    expect(approved.reviewStatus).toBe('approved');
+    const rejected = svc.patchGenerated(gcId, { reviewStatus: 'rejected' });
+    expect(rejected.reviewStatus).toBe('rejected');
+    const pendingAgain = svc.patchGenerated(gcId, { reviewStatus: 'pending' });
+    expect(pendingAgain.reviewStatus).toBe('pending');
+
     svc.deletePrompt(campaign.id, promptId);
     expect(svc.listPrompts(campaign.id).some((p: { id: string }) => p.id === promptId)).toBe(false);
 

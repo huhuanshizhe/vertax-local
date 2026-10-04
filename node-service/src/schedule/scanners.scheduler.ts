@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { getDb, schema } from '../db/index.js';
 import { LicenseService } from '../license/license.service.js';
 import { JobsService } from '../queue/jobs.service.js';
@@ -102,14 +102,20 @@ export class ScannersScheduler {
         this.logger.warn(`kb parse enqueue failed: ${String(err)}`);
       }
     }
+    // Python 调度：evidence_status in (untracked, failed) → queued 后入队
     const evidencePending = db
       .select({ id: schema.kbDocuments.id })
       .from(schema.kbDocuments)
-      .where(eq(schema.kbDocuments.evidenceStatus, 'pending'))
+      .where(inArray(schema.kbDocuments.evidenceStatus, ['untracked', 'failed']))
       .limit(10)
       .all();
     for (const row of evidencePending) {
       try {
+        getDb()
+          .update(schema.kbDocuments)
+          .set({ evidenceStatus: 'queued' })
+          .where(eq(schema.kbDocuments.id, row.id))
+          .run();
         await this.jobs.enqueue(
           JOB_NAMES.KB_EVIDENCE,
           { documentId: row.id },

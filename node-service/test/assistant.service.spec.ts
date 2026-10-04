@@ -45,4 +45,34 @@ describe('AssistantService', () => {
     const sessions = svc.listSessions('decision-center', 'home');
     expect(sessions.some((s) => s.id === session.id)).toBe(true);
   });
+
+  it('content-related session for post detail AI assistant', () => {
+    const contentId = 'gc-content-unit-1';
+    const session = svc.createSession({
+      userId: 'unit-owner-1',
+      relatedType: 'content',
+      relatedId: contentId,
+    });
+    expect(session.relatedType).toBe('content');
+    expect(session.relatedId).toBe(contentId);
+
+    svc.saveMessage(session.id, {
+      id: randomUUID(),
+      role: 'user',
+      content: '帮我优化这篇帖子的标题',
+    });
+    svc.saveMessage(session.id, {
+      id: randomUUID(),
+      role: 'assistant',
+      content: '建议把标题改得更聚焦客户收益。',
+      kind: 'content_patch',
+    });
+
+    const history = svc.getMessages(session.id);
+    expect(history).toHaveLength(2);
+    expect(history[1].kind).toBe('content_patch');
+
+    const listed = svc.listSessions('content', contentId);
+    expect(listed.some((s) => s.id === session.id)).toBe(true);
+  });
 });

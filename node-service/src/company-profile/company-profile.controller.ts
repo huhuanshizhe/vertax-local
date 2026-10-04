@@ -45,8 +45,8 @@ export class CompanyProfileController {
   }
 
   @Post('/versions/:version_id/activate')
-  activate(@Param('version_id') versionId: string, @Body() body: { changeNote?: string }) {
-    return this.service.activateVersion(versionId, body.changeNote);
+  activate(@Param('version_id') versionId: string, @Body() body?: { changeNote?: string }) {
+    return this.service.activateVersion(versionId, body?.changeNote);
   }
 
   @Delete('/versions/:version_id')
