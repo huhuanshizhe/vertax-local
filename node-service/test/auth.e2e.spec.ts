@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { AppModule } from '../src/app.module.js';
 import { closeDb } from '../src/db/index.js';
 import { runMigrations } from '../src/db/migrate.js';
+import { resolveSqlitePath, toSqliteDatabaseUrl } from '../src/db/sqlite-path.js';
 
 describe('Auth API e2e', () => {
   let app: INestApplication;
@@ -15,10 +16,11 @@ describe('Auth API e2e', () => {
 
   beforeAll(async () => {
     tmpDir = mkdtempSync(join(tmpdir(), 'vertax-node-e2e-'));
+    process.env.DATABASE_URL = toSqliteDatabaseUrl(join(tmpDir, 'vertax.db'));
     process.env.VERTAX_DATA_DIR = tmpDir;
     process.env.VERTAX_ENFORCE_AUTH_LICENSE = 'true';
     closeDb();
-    runMigrations(join(tmpDir, 'vertax.db'));
+    runMigrations(resolveSqlitePath());
 
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
@@ -30,6 +32,7 @@ describe('Auth API e2e', () => {
   afterAll(async () => {
     await app?.close();
     closeDb();
+    delete process.env.DATABASE_URL;
     try {
       rmSync(tmpDir, { recursive: true, force: true });
     } catch {

@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { closeDb } from '../src/db/index.js';
+import { toSqliteDatabaseUrl } from '../src/db/sqlite-path.js';
 import { AuthService, isAuthLicenseEnforced } from '../src/auth/auth.service.js';
 
 function prepareTempDb(): string {
@@ -24,6 +25,7 @@ function prepareTempDb(): string {
     );
   `);
   sqlite.close();
+  process.env.DATABASE_URL = toSqliteDatabaseUrl(path);
   process.env.VERTAX_DATA_DIR = dir;
   closeDb();
   return dir;
@@ -40,6 +42,7 @@ describe('AuthService', () => {
   afterEach(() => {
     closeDb();
     if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
+    delete process.env.DATABASE_URL;
     delete process.env.VERTAX_DATA_DIR;
   });
 

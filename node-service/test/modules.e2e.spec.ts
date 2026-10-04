@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { AppModule } from '../src/app.module.js';
 import { closeDb, getDb, getSqlite, schema } from '../src/db/index.js';
 import { runMigrations } from '../src/db/migrate.js';
+import { resolveSqlitePath, toSqliteDatabaseUrl } from '../src/db/sqlite-path.js';
 import { nowIso } from '../src/common/json.js';
 
 /**
@@ -20,10 +21,11 @@ describe('Nest modules e2e', () => {
 
   beforeAll(async () => {
     tmpDir = mkdtempSync(join(tmpdir(), 'vertax-modules-e2e-'));
+    process.env.DATABASE_URL = toSqliteDatabaseUrl(join(tmpDir, 'vertax.db'));
     process.env.VERTAX_DATA_DIR = tmpDir;
     process.env.VERTAX_DISABLE_QUEUE = '1';
     process.env.TASK_SETTINGS_ACCESS_CODE = 'e2e-unlock';
-    runMigrations(join(tmpDir, 'vertax.db'));
+    runMigrations(resolveSqlitePath());
 
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
@@ -36,6 +38,7 @@ describe('Nest modules e2e', () => {
   afterAll(async () => {
     await app?.close();
     closeDb();
+    delete process.env.DATABASE_URL;
     try {
       rmSync(tmpDir, { recursive: true, force: true });
     } catch {
