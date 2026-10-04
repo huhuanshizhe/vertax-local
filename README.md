@@ -1,17 +1,18 @@
 # Vertax Local (Tauri)
 
-Windows 本地获客客户端。壳层为 **Tauri 2（Rust）**，UI 为 React/Vite，业务后端为内嵌 FastAPI + SQLite + Redis + Celery。
+Windows 本地获客客户端。壳层为 **Tauri 2（Rust）**，UI 为 React/Vite，业务后端为内嵌 NestJS + SQLite + Redis + BullMQ。
 
 ## 架构
 
 ```
 Tauri (Rust)
-  ├─ BackendManager → Redis :6380 / Python :18900 / Celery×3（业务库 SQLite 文件）
-  ├─ 生产静态服务 → web-dist @ :3375
+  ├─ BackendManager → Redis :6380 / Nest :18900(dev) 或 :3375(prod) / BullMQ worker
+  ├─ 生产 UI+API 同源 → Nest ServeStatic @ :3375
   ├─ Deep Link vertax:// + IPC commands
   └─ window.vertaxDesktop（前端兼容桥）
          ↓
-React SPA (:3375) ──HTTP──→ FastAPI (:18900)
+Dev:  Vite (:3375) ──HTTP──→ Nest (:18900)
+Prod: Nest (:3375) SPA + /api 同源
 ```
 
 ## 开发

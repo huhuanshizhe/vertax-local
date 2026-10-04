@@ -1,4 +1,4 @@
-import { getPythonServiceBaseUrl } from '@/lib/customer/python-client';
+import { getApiBaseUrl } from '@/lib/api-base';
 
 export const RelatedType = {
   HOME: 'home',
@@ -26,7 +26,7 @@ export interface AssistantMessage {
 }
 
 function baseUrl(): string {
-  return getPythonServiceBaseUrl();
+  return getApiBaseUrl();
 }
 
 export async function getAssistantSessions(

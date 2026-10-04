@@ -30,13 +30,8 @@ const emptyUser: ClientLoginUser = {
   updatedAt: null,
 };
 
-/** Nest API 基址（桌面登录）；开发默认 :18900，生产同源 */
-export function getNodeServiceBaseUrl(): string {
-  return getApiBaseUrl() || "http://127.0.0.1:18900";
-}
-
 function authUrl(path: string): string {
-  return `${getNodeServiceBaseUrl()}${path}`;
+  return `${getApiBaseUrl()}${path}`;
 }
 
 export async function fetchClientLoginUser(): Promise<ClientLoginUser> {

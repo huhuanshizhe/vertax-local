@@ -49,12 +49,8 @@ import { getApiBaseUrl } from '@/lib/api-base';
 
 export const SOCIAL_VIDEO_GENERATION_TIMEOUT_MS = 10 * 60 * 1000;
 
-export function getPythonServiceBaseUrl(): string {
-  return getApiBaseUrl() || 'http://127.0.0.1:18900';
-}
-
 function getSocialApiUrl(path: string): string {
-  return `${getPythonServiceBaseUrl()}/api/social/${path}`;
+  return `${getApiBaseUrl()}/api/social/${path}`;
 }
 
 export function getResourceFileUrl(resourceId: string): string {

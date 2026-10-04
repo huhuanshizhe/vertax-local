@@ -31,6 +31,12 @@ tests/playwright-report
 /web-dist
 /release
 /src-tauri/target
+# Nest ServeStatic copy of web-dist (pnpm copy:web-public / build:node)
+/node-service/public
+# Nest tsc output
+/node-service/dist
+# leftover from abandoned esbuild pack experiment
+/node-service/dist-bundle
 
 # ----- OS & Editor files -----
 .DS_Store

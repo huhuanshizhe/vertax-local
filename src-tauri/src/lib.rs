@@ -5,13 +5,11 @@ mod deep_link;
 mod drop_paths;
 mod license;
 mod license_key;
-mod static_server;
 
 use app_env::app_url;
 use backend_manager::BackendManager;
 use deep_link::{extract_vertax_deep_link, handle_deep_link};
 use parking_lot::Mutex;
-use static_server::StaticServer;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -19,13 +17,11 @@ use tauri::{
     AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder,
 };
 use tauri_plugin_deep_link::DeepLinkExt;
-use tokio::sync::Mutex as AsyncMutex;
 
 const APP_DISPLAY_NAME: &str = "Vertax";
 
 struct AppState {
     backend: Arc<BackendManager>,
-    static_server: AsyncMutex<Option<StaticServer>>,
     shutting_down: AtomicBool,
     is_dev: bool,
     /// Deep links that arrived before the main window was ready (Electron pendingDeepLinks).
@@ -430,7 +426,7 @@ async fn bootstrap(app: AppHandle) {
         return;
     }
 
-    // Step 5 — UI server (prod: Nest ServeStatic on APP_PORT; Rust StaticServer retired)
+    // Step 5 — UI (prod: Nest ServeStatic on APP_PORT)
     splash_phase(&app, 5, 0.1, "正在加载应用界面...");
     if !is_dev {
         splash_phase(&app, 5, 0.55, "界面由 Nest 同源托管");
@@ -581,13 +577,6 @@ async fn graceful_shutdown(app: AppHandle) {
 
     let _ = create_shutdown_window(&app).await;
 
-    {
-        let mut guard = state.static_server.lock().await;
-        if let Some(server) = guard.take() {
-            server.stop();
-        }
-    }
-
     let backend = Arc::clone(&state.backend);
     let app_clone = app.clone();
     backend
@@ -687,7 +676,6 @@ pub fn run() {
 
             app.manage(AppState {
                 backend,
-                static_server: AsyncMutex::new(None),
                 shutting_down: AtomicBool::new(false),
                 is_dev,
                 pending_deep_links: Mutex::new(Vec::new()),

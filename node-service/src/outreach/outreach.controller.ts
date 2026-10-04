@@ -10,7 +10,7 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { badRequest, notFound } from '../common/http-errors.js';
+import { badRequest, notFound } from '../common/errors.js';
 import { OutreachBusinessError } from './outreach.errors.js';
 import { mapOutreachBusinessError, OutreachService } from './outreach.service.js';
 

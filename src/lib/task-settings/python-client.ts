@@ -1,4 +1,4 @@
-import { getPythonServiceBaseUrl } from "@/lib/customer/python-client";
+import { getApiBaseUrl } from "@/lib/api-base";
 
 import type { TaskSettingsPatch, TaskSettingsPayload, TaskSettingsPurgeResult } from "./types";
 
@@ -64,7 +64,7 @@ function authHeaders(extra?: HeadersInit): HeadersInit {
 }
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${getPythonServiceBaseUrl()}${path}`, {
+  const response = await fetch(`${getApiBaseUrl()}${path}`, {
     ...init,
     cache: "no-store",
     headers: authHeaders(init?.headers),
@@ -79,7 +79,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export async function unlockTaskSettings(code: string): Promise<{ token: string }> {
-  const response = await fetch(`${getPythonServiceBaseUrl()}/api/task-settings/unlock`, {
+  const response = await fetch(`${getApiBaseUrl()}/api/task-settings/unlock`, {
     method: "POST",
     cache: "no-store",
     headers: { "Content-Type": "application/json" },

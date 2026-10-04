@@ -28,6 +28,46 @@ import { JOB_NAMES } from '../queue/queue.constants.js';
 
 const AUTHOR = 'local';
 
+/** Parse assorted stored datetime strings into epoch ms; invalid → null. */
+function toEpochMs(raw: unknown): number | null {
+  if (raw == null) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const ms = Date.parse(s.includes('T') || s.includes('Z') || s.includes('+') ? s : s.replace(' ', 'T'));
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** Calendar lists campaigns by startDate only (not multi-day span). Null start never matches a ranged query. */
+function campaignStartInRange(
+  campStart: unknown,
+  rangeStart?: string,
+  rangeEnd?: string,
+): boolean {
+  if (!rangeStart && !rangeEnd) return true;
+  const cs = toEpochMs(campStart);
+  if (cs == null) return false;
+  const rs = rangeStart ? toEpochMs(rangeStart) : null;
+  const re = rangeEnd ? toEpochMs(rangeEnd) : null;
+  if (rs != null && cs < rs) return false;
+  if (re != null && cs > re) return false;
+  return true;
+}
+
+/** Frontend calendar/campaign UI expects platform id string[]. */
+function normalizePlatforms(raw: unknown): string[] {
+  const parsed = typeof raw === 'string' ? parseJson<unknown>(raw, []) : raw;
+  if (Array.isArray(parsed)) {
+    return parsed.map((p) => String(p || '').trim()).filter(Boolean);
+  }
+  if (parsed && typeof parsed === 'object') {
+    return Object.entries(parsed as Record<string, unknown>)
+      .filter(([, v]) => v === true || v === 1 || v === '1' || typeof v === 'string')
+      .map(([k, v]) => (typeof v === 'string' && v.trim() && v !== 'true' ? v.trim() : k.trim()))
+      .filter(Boolean);
+  }
+  return [];
+}
+
 /**
  * Resolve storageKey under `<data>/upload`.
  * 旧 DB key 可能带 `upload/` 前缀，剥掉后再拼。
@@ -95,15 +135,9 @@ function guessAssetCategory(mimeType: string, fileName: string): string {
   return 'other';
 }
 
-/** Align with Python `get_python_service_base_url` for Asset.publicUrl. */
+/** Public base for Asset.publicUrl (dev BACKEND_URL / prod PORT). */
 function getApiPublicBaseUrl(): string {
-  const configured = (
-    process.env.NEXT_PUBLIC_BACKEND_URL ||
-    process.env.NEXT_PUBLIC_PYTHON_SERVICE_URL ||
-    ''
-  )
-    .trim()
-    .replace(/\/$/, '');
+  const configured = (process.env.NEXT_PUBLIC_BACKEND_URL || '').trim().replace(/\/$/, '');
   if (configured) return configured;
   const isProd = process.env.NODE_ENV === 'production';
   const port = process.env.BACKEND_PORT || process.env.PORT || (isProd ? '3375' : '18900');
@@ -255,11 +289,20 @@ export class SocialService {
     return { deleted: true };
   }
 
-  listStrategies() {
+  listStrategies(type?: string) {
+    const normalized = String(type || '').trim().toLowerCase();
+    const typeFilter =
+      normalized === 'preset' || normalized === 'custom'
+        ? eq(schema.marketingStrategy.strategyType, normalized)
+        : undefined;
     return getDb()
       .select()
       .from(schema.marketingStrategy)
-      .where(isNull(schema.marketingStrategy.deletedAt))
+      .where(
+        typeFilter
+          ? and(isNull(schema.marketingStrategy.deletedAt), typeFilter)
+          : isNull(schema.marketingStrategy.deletedAt),
+      )
       .orderBy(desc(schema.marketingStrategy.updatedAt))
       .all();
   }
@@ -338,7 +381,7 @@ export class SocialService {
       .where(eq(schema.contentPrompt.campaignId, campaignId))
       .orderBy(desc(schema.contentPrompt.createdAt))
       .all()
-      .map((p) => ({ ...p, platforms: parseJson(p.platforms, {}) }));
+      .map((p) => ({ ...p, platforms: normalizePlatforms(p.platforms) }));
   }
 
   createPrompt(campaignId: string, body: Record<string, unknown>) {
@@ -368,7 +411,7 @@ export class SocialService {
   getPrompt(id: string) {
     const p = getDb().select().from(schema.contentPrompt).where(eq(schema.contentPrompt.id, id)).get();
     if (!p) notFound('内容提示不存在');
-    return { ...p, platforms: parseJson(p.platforms, {}) };
+    return { ...p, platforms: normalizePlatforms(p.platforms) };
   }
 
   patchPrompt(campaignId: string, promptId: string, body: Record<string, unknown>) {
@@ -401,13 +444,13 @@ export class SocialService {
       .where(eq(schema.generatedContent.campaignId, campaignId))
       .orderBy(desc(schema.generatedContent.createdAt))
       .all()
-      .map((g) => ({ ...g, platforms: parseJson(g.platforms, {}) }));
+      .map((g) => ({ ...g, platforms: normalizePlatforms(g.platforms) }));
   }
 
   getGenerated(id: string) {
     const g = getDb().select().from(schema.generatedContent).where(eq(schema.generatedContent.id, id)).get();
     if (!g) notFound('生成内容不存在');
-    return { ...g, platforms: parseJson(g.platforms, {}) };
+    return { ...g, platforms: normalizePlatforms(g.platforms) };
   }
 
   async generateNow(campaignId: string, promptId?: string) {
@@ -552,38 +595,86 @@ export class SocialService {
 
   calendar(start?: string, end?: string) {
     const db = getDb();
-    const campaignConds = [isNull(schema.socialCampaign.deletedAt)];
-    if (start) campaignConds.push(gte(schema.socialCampaign.endDate, start));
-    if (end) campaignConds.push(lte(schema.socialCampaign.startDate, end));
-
+    // 先取未删除活动，再在内存里按区间重叠过滤。
+    // SQLite 对 NULL start/end 的 gte/lte 会整行丢弃；日期字符串格式也不统一（空格 / T / 时区）。
     const campaigns = db
       .select()
       .from(schema.socialCampaign)
-      .where(and(...campaignConds))
+      .where(isNull(schema.socialCampaign.deletedAt))
       .orderBy(asc(schema.socialCampaign.startDate))
       .all()
-      .map((c) => this.mapCampaign(c));
+      .map((c) => this.mapCampaign(c))
+      .filter((c) => campaignStartInRange(c.startDate, start, end));
 
     const contentConds = [];
     if (start) contentConds.push(gte(schema.generatedContent.scheduledAt, start));
     if (end) contentConds.push(lte(schema.generatedContent.scheduledAt, end));
 
-    const generatedContents = (
-      contentConds.length
-        ? db
-            .select()
-            .from(schema.generatedContent)
-            .where(and(...contentConds))
-            .orderBy(asc(schema.generatedContent.scheduledAt))
-            .limit(500)
-            .all()
-        : db
-            .select()
-            .from(schema.generatedContent)
-            .orderBy(asc(schema.generatedContent.scheduledAt))
-            .limit(500)
-            .all()
-    ).map((g) => ({ ...g, platforms: parseJson(g.platforms, {}) }));
+    const generatedRows = contentConds.length
+      ? db
+          .select()
+          .from(schema.generatedContent)
+          .where(and(...contentConds))
+          .orderBy(asc(schema.generatedContent.scheduledAt))
+          .limit(500)
+          .all()
+      : db
+          .select()
+          .from(schema.generatedContent)
+          .orderBy(asc(schema.generatedContent.scheduledAt))
+          .limit(500)
+          .all();
+
+    const promptConds = [];
+    if (start) promptConds.push(gte(schema.contentPrompt.scheduledAt, start));
+    if (end) promptConds.push(lte(schema.contentPrompt.scheduledAt, end));
+
+    const promptRows = promptConds.length
+      ? db
+          .select()
+          .from(schema.contentPrompt)
+          .where(and(...promptConds))
+          .orderBy(asc(schema.contentPrompt.scheduledAt))
+          .limit(500)
+          .all()
+      : db
+          .select()
+          .from(schema.contentPrompt)
+          .orderBy(asc(schema.contentPrompt.scheduledAt))
+          .limit(500)
+          .all();
+
+    const coveredPromptIds = new Set(
+      generatedRows.map((g) => g.promptId).filter((id): id is string => Boolean(id)),
+    );
+
+    const generatedContents = [
+      ...generatedRows.map((g) => ({ ...g, platforms: normalizePlatforms(g.platforms) })),
+      // 未生成成稿的排期提示词也要出现在日历上（前端只消费 generatedContents）
+      ...promptRows
+        .filter((p) => p.scheduledAt && !coveredPromptIds.has(p.id))
+        .map((p) => ({
+          id: `prompt:${p.id}`,
+          campaignId: p.campaignId,
+          promptId: p.id,
+          contentType: p.contentType,
+          status: p.generated ? 'completed' : p.status === 'failed' ? 'failed' : 'generating',
+          reviewStatus: 'pending',
+          title: null,
+          textContent: p.textPrompt,
+          imageUrl: null,
+          videoUrl: null,
+          scheduledAt: p.scheduledAt,
+          platforms: normalizePlatforms(p.platforms),
+          taskId: p.taskId,
+          error: p.error,
+          publishStatus: 'unpublished',
+          publishedAt: null,
+          createdAt: p.createdAt,
+          updatedAt: p.updatedAt,
+          durationSec: p.durationSec,
+        })),
+    ].sort((a, b) => String(a.scheduledAt || '').localeCompare(String(b.scheduledAt || '')));
 
     return { campaigns, generatedContents };
   }

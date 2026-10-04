@@ -143,12 +143,8 @@ function normalizeBaseUrl(url: string): string {
   return url.replace(/\/$/, "");
 }
 
-function getPythonServiceBaseUrl(): string {
-  return getApiBaseUrl() || 'http://127.0.0.1:18900';
-}
-
 function getGrowthApiUrl(path: string): string {
-  return `${getPythonServiceBaseUrl()}/api/growth/${path}`;
+  return `${getApiBaseUrl()}/api/growth/${path}`;
 }
 
 async function readGrowthApiError(response: Response): Promise<{ message: string; code: string | null; detail: unknown }> {
@@ -229,7 +225,7 @@ export interface TopicSyncStartPayload extends TopicClusterPayload {
 }
 
 export function getGrowthTopicSyncStreamUrl(profileKey = "default") {
-  return `${getPythonServiceBaseUrl()}/api/growth/topics/sync-status/stream?profileKey=${encodeURIComponent(profileKey)}`;
+  return `${getApiBaseUrl()}/api/growth/topics/sync-status/stream?profileKey=${encodeURIComponent(profileKey)}`;
 }
 
 export function getTopicSyncStatus(profileKey = "default") {

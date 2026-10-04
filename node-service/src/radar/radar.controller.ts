@@ -9,7 +9,7 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { badRequest, notFound } from '../common/http-errors.js';
+import { badRequest, notFound } from '../common/errors.js';
 import { mapRadarBusinessError, RadarService } from './radar.service.js';
 import { RadarBusinessError } from './radar.errors.js';
 

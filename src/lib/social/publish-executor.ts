@@ -10,8 +10,8 @@ import {
   BROWSER_VIDEO_PLATFORMS,
   isApiUnsupportedPlatform,
 } from "@/lib/social/platforms";
+import { getApiBaseUrl } from "@/lib/api-base";
 import {
-  getPythonServiceBaseUrl,
   publishGeneratedContent,
   recordGeneratedContentPublishResults,
   updateGeneratedContentReview,
@@ -47,7 +47,7 @@ function formatPublishErrorDetail(label: "命令" | "请求", detail: string, me
 }
 
 function formatApiPublishRequest(contentId: string, platformId: string): string {
-  const url = `${getPythonServiceBaseUrl()}/api/social/generated-contents/${encodeURIComponent(contentId)}/publish`;
+  const url = `${getApiBaseUrl()}/api/social/generated-contents/${encodeURIComponent(contentId)}/publish`;
   return `${url} {"platforms":["${platformId}"]}`;
 }
 

@@ -19,10 +19,6 @@ const SocialIntegrationsPage = lazy(() => import("@/pages/customer/social/integr
 const RadarIndexPage = lazy(() => import("@/pages/customer/radar/index"));
 const RadarCandidatesPage = lazy(() => import("@/pages/customer/radar/candidates"));
 const RadarProspectsPage = lazy(() => import("@/pages/customer/radar/prospects"));
-const RadarOpportunitiesPage = lazy(() => import("@/pages/customer/radar/opportunities"));
-const RadarProfilesPage = lazy(() => import("@/pages/customer/radar/profiles"));
-const RadarTargetingPage = lazy(() => import("@/pages/customer/radar/targeting"));
-const RadarSearchPage = lazy(() => import("@/pages/customer/radar/search"));
 const GrowthTopicsPage = lazy(() => import("@/pages/customer/growth/topics"));
 const GrowthPlansPage = lazy(() => import("@/pages/customer/growth/plans"));
 const GrowthContentsPage = lazy(() => import("@/pages/customer/growth/contents"));
@@ -74,10 +70,10 @@ export const appRoutes: RouteObject[] = [
               { index: true, element: withRadarSuspense(<RadarIndexPage />) },
               { path: "candidates", element: withRadarSuspense(<RadarCandidatesPage />) },
               { path: "prospects", element: withRadarSuspense(<RadarProspectsPage />) },
-              { path: "opportunities", element: withRadarSuspense(<RadarOpportunitiesPage />) },
-              { path: "profiles", element: withRadarSuspense(<RadarProfilesPage />) },
-              { path: "targeting", element: withRadarSuspense(<RadarTargetingPage />) },
-              { path: "search", element: withRadarSuspense(<RadarSearchPage />) },
+              { path: "opportunities", element: <Navigate to="/customer/radar" replace /> },
+              { path: "profiles", element: <Navigate to="/customer/radar" replace /> },
+              { path: "targeting", element: <Navigate to="/customer/radar" replace /> },
+              { path: "search", element: <Navigate to="/customer/radar" replace /> },
               { path: "tasks", element: <Navigate to="/customer/radar" replace /> },
             ],
           },

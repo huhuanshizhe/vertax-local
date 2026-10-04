@@ -2,13 +2,9 @@ import type { EvidenceItem, EvidenceListFilters, EvidenceListResponse, EvidenceT
 import type { PipelineStatus } from '@/lib/knowledge/pipeline';
 import { getApiBaseUrl } from '@/lib/api-base';
 
-export function getPythonServiceBaseUrl(): string {
-  return getApiBaseUrl() || 'http://127.0.0.1:18900';
-}
-
 export function getPythonServiceUrl(path: string): string {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  return `${getPythonServiceBaseUrl()}${normalizedPath}`;
+  return `${getApiBaseUrl()}${normalizedPath}`;
 }
 
 function buildHeaders(init?: RequestInit): Headers {

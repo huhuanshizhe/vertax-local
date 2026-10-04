@@ -5,7 +5,7 @@ import { JobsService } from '../queue/jobs.service.js';
 import { JOB_NAMES } from '../queue/queue.constants.js';
 import { isDiscoveryEnabled, isDiscoveryInfoEnabled, setDiscoveryEnabled } from '../common/task-guard.js';
 import { HttpStatus } from '@nestjs/common';
-import { badRequest, businessError, notFound } from '../common/http-errors.js';
+import { badRequest, businessError, notFound } from '../common/errors.js';
 import { formatAppIso } from '../common/json.js';
 import { ensureCandidateImportedToProspectCompany } from '../outreach/outreach.repository.js';
 import { OutreachService } from '../outreach/outreach.service.js';

@@ -43,7 +43,6 @@ import {
   fetchWebpageContent,
   parseUploadedFile,
   updateCampaign,
-  getPythonServiceBaseUrl,
   getStrategy,
   getResourceFilePath,
   getResourceFileUrl,

@@ -23,9 +23,20 @@ function ensureDir(path: string): string {
 export function getAppRoot(): string {
   const fromEnv = (process.env.VERTAX_APP_ROOT || '').trim();
   if (fromEnv) return resolve(fromEnv);
-  // 回退：node-service/{src|dist}/common → 仓库根（开发）。
-  // 生产务必由壳注入 VERTAX_APP_ROOT（`<exe>/resources`），勿依赖此深度。
-  return resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+  // 开发：cwd 一般为 node-service → 上级即仓库根。
+  // 生产务必由壳注入 VERTAX_APP_ROOT（`<exe>/resources`）。
+  // esbuild 单文件入口在 dist/main.js 时，相对 import.meta.url 的深度会变，故优先 cwd。
+  const fromCwd = resolve(process.cwd(), '..');
+  if (existsSync(join(fromCwd, 'pnpm-workspace.yaml')) || existsSync(join(fromCwd, 'portable'))) {
+    return fromCwd;
+  }
+  const here = dirname(fileURLToPath(import.meta.url));
+  for (const candidate of [resolve(here, '../..'), resolve(here, '../../..'), fromCwd]) {
+    if (existsSync(join(candidate, 'pnpm-workspace.yaml')) || existsSync(join(candidate, 'portable'))) {
+      return candidate;
+    }
+  }
+  return fromCwd;
 }
 
 /** Python `get_data_dir()` → `<app_root>/data` */

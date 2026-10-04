@@ -1,5 +1,5 @@
 import type { ClientLicenseRecord, LicensePayload, LicensePeriod, LicenseStatus } from "./types";
-import { getPythonServiceBaseUrl } from "@/lib/customer/python-client";
+import { getApiBaseUrl } from "@/lib/api-base";
 
 export class ClientLicenseApiError extends Error {
   status: number;
@@ -59,7 +59,7 @@ export async function checkLicense(): Promise<{
   status: LicenseStatus;
   record: ClientLicenseRecord | null;
 }> {
-  const response = await fetch(`${getPythonServiceBaseUrl()}/api/check-license`, {
+  const response = await fetch(`${getApiBaseUrl()}/api/check-license`, {
     cache: "no-store",
   });
   if (!response.ok) {
@@ -70,15 +70,9 @@ export async function checkLicense(): Promise<{
   return { status, record: mapRecord({ ...data, status }) };
 }
 
-/** @deprecated use checkLicense */
-export async function getClientLicense(): Promise<ClientLicenseRecord | null> {
-  const { record } = await checkLicense();
-  return record;
-}
-
 /** 删除本地 client_license 并关闭获客相关开关。 */
 export async function clearClientLicense(): Promise<{ status: LicenseStatus }> {
-  const response = await fetch(`${getPythonServiceBaseUrl()}/api/check-license`, {
+  const response = await fetch(`${getApiBaseUrl()}/api/check-license`, {
     method: "DELETE",
     cache: "no-store",
   });
@@ -92,7 +86,7 @@ export async function clearClientLicense(): Promise<{ status: LicenseStatus }> {
 export async function saveClientLicense(
   record: Omit<ClientLicenseRecord, "id" | "activated_at" | "updated_at" | "status">,
 ): Promise<ClientLicenseRecord> {
-  const response = await fetch(`${getPythonServiceBaseUrl()}/api/check-license`, {
+  const response = await fetch(`${getApiBaseUrl()}/api/check-license`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(record),

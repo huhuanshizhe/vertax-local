@@ -469,7 +469,8 @@ export default function SocialCalendarPage() {
   const navigate = useNavigate();
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
     const saved = sessionStorage.getItem(VIEW_MODE_KEY);
-    return (saved === "week" || saved === "month" || saved === "campaigns") ? saved : "week";
+    // 默认「活动视图」：营销日历主场景是活动排期，不是帖子周视图
+    return (saved === "week" || saved === "month" || saved === "campaigns") ? saved : "campaigns";
   });
   const [currentDate, setCurrentDate] = useState(new Date());
   const [isLoading, setIsLoading] = useState(true);
@@ -478,6 +479,11 @@ export default function SocialCalendarPage() {
   const [previewPost, setPreviewPost] = useState<GeneratedContent | null>(null);
 
   const handleOpenPostPreview = (gc: GeneratedContent) => {
+    // 日历里未成稿的排期项以 prompt: 前缀合成，跳转活动详情而非成稿预览
+    if (String(gc.id || '').startsWith('prompt:')) {
+      navigate(`/customer/social/campaigns/${encodeURIComponent(gc.campaignId)}`);
+      return;
+    }
     setPreviewPost(gc);
   };
 
@@ -644,7 +650,7 @@ export default function SocialCalendarPage() {
                                 {ps && <span className={`shrink-0 h-1.5 w-1.5 rounded-full ${ps.dot}`} />}
                                 <div className="min-w-0 flex-1">
                                   <p className="truncate text-[9px] font-medium leading-tight text-[#0B1B2B]">{truncateText(post.textContent) || "未命名"}</p>
-                                  {post.platforms && post.platforms.length > 0 && (
+                                  {Array.isArray(post.platforms) && post.platforms.length > 0 && (
                                     <div className="mt-0.5 flex flex-wrap gap-0.5">
                                       {post.platforms.map((p) => (<PlatformIcon key={p} platform={p} size={10} />))}
                                     </div>
@@ -661,14 +667,14 @@ export default function SocialCalendarPage() {
                               const ps = getPublishStatus(post);
                               return (
                                 <button key={post.id}
-                                  onClick={() => setPreviewPost(post)}
+                                  onClick={() => void handleOpenPostPreview(post)}
                                   className={`mt-0.5 flex w-full items-center gap-1 rounded border border-[#E8E0D0]/60 px-1.5 py-1 text-left transition-colors hover:border-[#D4AF37]/40 hover:bg-[#FFFCF5] cursor-pointer ${ps ? `${ps.border} ${ps.bg}` : 'bg-white'}`}
                                   title={truncateText(post.textContent)}>
                                   <span className={`shrink-0 rounded p-0.5 ${typeInfo.bgColor}`}>{typeInfo.icon}</span>
                                   {ps && <span className={`shrink-0 h-1.5 w-1.5 rounded-full ${ps.dot}`} />}
                                   <div className="min-w-0 flex-1">
                                     <p className="truncate text-[9px] font-medium leading-tight text-[#0B1B2B]">{truncateText(post.textContent) || "未命名"}</p>
-                                    {post.platforms && post.platforms.length > 0 && (
+                                    {Array.isArray(post.platforms) && post.platforms.length > 0 && (
                                       <div className="mt-0.5 flex flex-wrap gap-0.5">
                                         {post.platforms.map((p) => (<PlatformIcon key={p} platform={p} size={10} />))}
                                       </div>

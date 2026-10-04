@@ -275,12 +275,8 @@ function normalizeBaseUrl(url: string): string {
   return url.replace(/\/$/, '');
 }
 
-function getPythonServiceBaseUrl(): string {
-  return getApiBaseUrl() || 'http://127.0.0.1:18900';
-}
-
 function getOutreachApiUrl(path: string): string {
-  return `${getPythonServiceBaseUrl()}/api/outreach/${path}`;
+  return `${getApiBaseUrl()}/api/outreach/${path}`;
 }
 
 async function requestOutreach<T>(path: string, init?: RequestInit): Promise<T> {

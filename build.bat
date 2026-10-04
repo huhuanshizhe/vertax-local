@@ -18,6 +18,11 @@ echo ================================
 
 cd /d "%PROJECT_DIR%"
 
+REM Avoid pnpm treating installs as --production during script deps checks.
+REM (confirm-modules-purge=false is in .npmrc for non-TTY builds; do not set CI=true
+REM here — it enables frozen-lockfile and breaks when package.json ahead of lockfile.)
+set "NODE_ENV="
+
 echo [0/5] Cleaning previous build output...
 call "%PROJECT_DIR%build-clean.bat" --no-pause
 if !errorlevel! neq 0 (
@@ -80,9 +85,24 @@ if !errorlevel! neq 0 (
     exit /b 1
 )
 
+REM Resolve absolute output dir (same layout as assemble-release.mjs)
+set "OUT_DIR=%PROJECT_DIR%src-tauri\target\release"
+for %%I in ("%OUT_DIR%") do set "OUT_DIR=%%~fI"
+
 echo.
-echo Build completed successfully
-echo Output: %OUT_DIR%\vertax.exe + resources\
+echo ================================
+echo   Build completed successfully
+echo ================================
+echo.
+echo Output directory:
+echo   %OUT_DIR%
+echo.
+echo Key artifacts:
+echo   %OUT_DIR%\vertax.exe
+echo   %OUT_DIR%\resources\
+echo   %OUT_DIR%\resources\portable\
+echo   %OUT_DIR%\resources\workspace\skills\
+echo   %OUT_DIR%\resources\app\node-service\
 echo.
 pause
 endlocal & exit /b 0

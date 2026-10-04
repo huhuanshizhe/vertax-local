@@ -4,18 +4,19 @@
 
 ## 变更记录 (Changelog)
 
+- 2026-10-04：统一 `getApiBaseUrl()`；删除 Next/Electron 遗留死代码与雷达占位页。
 - 2026-08-24：首次扫描。
 
 ## 模块职责
 
-客户工作台 UI。通过 `getPythonServiceBaseUrl()`（默认 `http://127.0.0.1:18900`，Vite `NEXT_PUBLIC_PYTHON_SERVICE_URL`）访问 FastAPI。桌面能力经 `window.vertaxDesktop`（`lib/desktop-bridge.ts`）。
+客户工作台 UI。经 `getApiBaseUrl()`（`lib/api-base.ts`）访问 Nest：开发默认 `:18900`，生产空串同源 `:3375`。桌面能力经 `window.vertaxDesktop`（`lib/desktop-bridge.ts`）。
 
 ## 入口与启动
 
 - `main.tsx`：`installVertaxDesktopBridge()` + `BrowserRouter`
 - `App.tsx`：`useRoutes(appRoutes)`
 - `routes.tsx`：全部路由
-- `layouts/RootLayout.tsx`：拉 `/api/auth/session` 进 Providers
+- `layouts/RootLayout.tsx`：Providers
 - `layouts/CustomerLayout.tsx`：侧栏 + `LicenseModuleGuard`
 - `config/nav.ts`：导航文案与分组（总览 / 核心业务 / 企业资产）
 
@@ -29,15 +30,14 @@
 | `/customer/radar` | 雷达工作台 |
 | `/customer/radar/candidates` | 候选池 |
 | `/customer/radar/prospects` | 外联库 |
-| `/customer/radar/opportunities` | 商机池占位（无后端列表 API 绑定，静态/示意） |
-| `/customer/radar/{profiles,targeting,search,tasks}` | 重定向工作台 |
+| `/customer/radar/{opportunities,profiles,targeting,search,tasks}` | 重定向工作台 |
 | `/customer/knowledge/{assets,evidence,company}` | 资料 / 证据 / 档案 |
 | `/customer/growth/{topics,plans,contents}` | 增长 |
 | `/customer/social/{strategies,campaigns,calendar,integrations}` | 社媒 |
 | `/customer/license` | 授权 |
 | `/admin/settings` | 任务设置（`/customer/settings` 重定向至此） |
 
-HTTP 客户端（按域拆分，存在多份 `getPythonServiceBaseUrl` 拷贝）：`lib/radar`、`outreach`、`knowledge`、`growth`、`social`、`license`、`task-settings`、`decision-center`、`assistant`、`customer/python-client`。
+HTTP 客户端（按域拆分，文件名历史遗留为 `python-client.ts`）：`lib/radar`、`outreach`、`knowledge`、`growth`、`social`、`license`、`task-settings`、`decision-center`、`assistant`、`customer`。
 
 ## 关键依赖与配置
 
@@ -51,15 +51,12 @@ React 19、react-router-dom 7、antd 6、Tailwind 4、Vite 8、`@tauri-apps/api`
 
 无本地 DB。类型在 `lib/license/types.ts`、`lib/decision-center/types.ts` 等。
 
-## 测试与质量
-
-eslint；Playwright 依赖存在，**本扫描未找到 spec 文件**。
-
 ## 常见问题 (FAQ)
 
 - 纯浏览器无 `vertaxDesktop`：登录/OAuth/验签不可用。
 - 决策中心助手走 `/api/chat/openai/v1/chat/completions`（`openai-agent-chat-transport.ts`）。
+- 生产 SPA 切勿把 API 回退到 `:18900`。
 
 ## 相关文件清单
 
-`routes.tsx`、`config/nav.ts`、`components/auth/client-auth-gate.tsx`、`components/license/license-module-guard.tsx`、`lib/desktop-bridge.ts`、`pages/customer/*`
+`routes.tsx`、`config/nav.ts`、`lib/api-base.ts`、`components/auth/client-auth-gate.tsx`、`components/license/license-module-guard.tsx`、`lib/desktop-bridge.ts`、`pages/customer/*`

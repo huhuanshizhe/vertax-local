@@ -5,13 +5,9 @@ export const SOCIAL_INTEGRATION_MODE_KEY = "social.integration_mode";
 
 export type AppSettingsMap = Record<string, unknown>;
 
-function getPythonServiceBaseUrl(): string {
-  return getApiBaseUrl() || 'http://127.0.0.1:18900';
-}
-
 function getAppSettingsUrl(path = ""): string {
   const suffix = path ? `/${path.replace(/^\//, "")}` : "";
-  return `${getPythonServiceBaseUrl()}/api/app-settings${suffix}`;
+  return `${getApiBaseUrl()}/api/app-settings${suffix}`;
 }
 
 async function readError(response: Response): Promise<string> {

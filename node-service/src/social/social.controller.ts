@@ -407,8 +407,8 @@ export class SocialController {
   }
 
   @Get('/strategies')
-  strategies() {
-    return this.service.listStrategies();
+  strategies(@Query('type') type?: string) {
+    return this.service.listStrategies(type);
   }
 
   @Post('/strategies')

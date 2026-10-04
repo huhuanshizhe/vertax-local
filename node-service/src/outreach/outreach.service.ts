@@ -6,7 +6,7 @@ import { getDb, schema } from '../db/index.js';
 import { JobsService } from '../queue/jobs.service.js';
 import { JOB_NAMES } from '../queue/queue.constants.js';
 import { isDiscoveryInfoEnabled } from '../common/task-guard.js';
-import { badRequest, businessError, notFound } from '../common/http-errors.js';
+import { badRequest, businessError, notFound } from '../common/errors.js';
 import { requireOwnerUserId, resolveOwnerUserId } from '../common/owner.js';
 import { nowIso, parseJson } from '../common/json.js';
 import { OutreachBusinessError } from './outreach.errors.js';

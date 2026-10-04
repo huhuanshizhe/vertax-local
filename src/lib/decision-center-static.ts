@@ -188,16 +188,3 @@ export const decisionCenterFallbackSnapshot = {
 
 /** @deprecated 使用 live snapshot；保留别名避免遗漏引用 */
 export const decisionCenterSnapshot = decisionCenterFallbackSnapshot;
-
-export function buildDecisionCenterContext() {
-  return {
-    stage: decisionCenterFallbackSnapshot.stage,
-    summary: decisionCenterFallbackSnapshot.summary,
-    highlights: decisionCenterFallbackSnapshot.highlights,
-    recommendations: decisionCenterFallbackSnapshot.recommendations,
-    metrics: decisionCenterFallbackSnapshot.metrics,
-    actions: decisionCenterFallbackSnapshot.actions,
-    systemRows: decisionCenterFallbackSnapshot.systemRows,
-    workbenchRows: decisionCenterFallbackSnapshot.workbenchRows,
-  };
-}

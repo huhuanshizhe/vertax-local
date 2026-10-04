@@ -184,12 +184,8 @@ import { getApiBaseUrl } from '@/lib/api-base';
 
 const RADAR_API_TIMEOUT_MS = 15000;
 
-function getPythonServiceBaseUrl(): string {
-  return getApiBaseUrl() || 'http://127.0.0.1:18900';
-}
-
 function getRadarApiUrl(path: string): string {
-  return `${getPythonServiceBaseUrl()}/api/radar/${path}`;
+  return `${getApiBaseUrl()}/api/radar/${path}`;
 }
 
 async function readRadarApiError(response: Response): Promise<{ message: string; code: string | null; detail: unknown }> {

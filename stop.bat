@@ -55,14 +55,14 @@ for /f "tokens=2 delims=," %%a in ('wmic process where "name='vertax.exe'" get P
 )
 echo.
 
-REM Nest main/worker + legacy celery leftovers under this repo
-set PATTERNS=node-service\dist\main.js node-service\dist\worker.js dist\worker.js dist\main.js celery
+REM Nest main/worker under this repo
+set PATTERNS=node-service\dist\main.js node-service\dist\worker.js dist\worker.js dist\main.js
 
-echo [3/4] Stopping Nest / queue worker / legacy Celery by command line...
+echo [3/4] Stopping Nest / queue worker by command line...
 for %%p in (%PATTERNS%) do (
     echo   Checking for "%%~p" in processes...
     set "PATTERN=%%~p"
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process ^| Where-Object { $_.CommandLine -and $_.CommandLine -like '*!PATTERN!*' -and $_.CommandLine -like '*!APP_KEYWORD!*' -and @('python.exe','node.exe','cmd.exe') -contains $_.Name } ^| ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop; Write-Host ('    - Killed process for !PATTERN! PID: ' + $_.ProcessId) } catch { Write-Host ('    - Failed to kill process for !PATTERN! PID: ' + $_.ProcessId) } }"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process ^| Where-Object { $_.CommandLine -and $_.CommandLine -like '*!PATTERN!*' -and $_.CommandLine -like '*!APP_KEYWORD!*' -and @('node.exe','cmd.exe') -contains $_.Name } ^| ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop; Write-Host ('    - Killed process for !PATTERN! PID: ' + $_.ProcessId) } catch { Write-Host ('    - Failed to kill process for !PATTERN! PID: ' + $_.ProcessId) } }"
 )
 echo.
 
