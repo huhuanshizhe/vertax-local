@@ -268,6 +268,7 @@ export class SocialService {
         useMediaFiles: Boolean(body.useMediaFiles),
         useBrandProfile: Boolean(body.useBrandProfile),
         coverImage: (body.coverImage as string) || null,
+        accountGroupId: (body.accountGroupId as string) || (body.account_group_id as string) || null,
         createdAt: now,
         updatedAt: now,
       })
@@ -278,6 +279,12 @@ export class SocialService {
   patchCampaign(id: string, body: Record<string, unknown>) {
     const c = getDb().select().from(schema.socialCampaign).where(eq(schema.socialCampaign.id, id)).get();
     if (!c || c.deletedAt) notFound('活动不存在');
+    const nextAccountGroupId =
+      body.accountGroupId !== undefined
+        ? (body.accountGroupId as string) || null
+        : body.account_group_id !== undefined
+          ? (body.account_group_id as string) || null
+          : c.accountGroupId;
     getDb()
       .update(schema.socialCampaign)
       .set({
@@ -286,6 +293,9 @@ export class SocialService {
         status: body.status != null ? String(body.status) : c.status,
         platforms: body.platforms != null ? toJson(body.platforms) : c.platforms,
         metadata: body.metadata != null ? toJson(body.metadata) : c.metadata,
+        startDate: body.startDate !== undefined ? ((body.startDate as string) || null) : c.startDate,
+        endDate: body.endDate !== undefined ? ((body.endDate as string) || null) : c.endDate,
+        accountGroupId: nextAccountGroupId,
         updatedAt: nowIso(),
       })
       .where(eq(schema.socialCampaign.id, id))
@@ -485,6 +495,7 @@ export class SocialService {
         textContent: '',
         platforms: toJson(prompt?.platforms ?? campaign.platforms ?? []),
         publishStatus: 'unpublished',
+        accountGroupId: (campaign as { accountGroupId?: string | null }).accountGroupId || null,
         createdAt: now,
         updatedAt: now,
       })
@@ -784,6 +795,12 @@ export class SocialService {
   patchGenerated(id: string, body: Record<string, unknown>) {
     const g = getDb().select().from(schema.generatedContent).where(eq(schema.generatedContent.id, id)).get();
     if (!g) notFound('生成内容不存在');
+    const nextAccountGroupId =
+      body.accountGroupId !== undefined
+        ? (body.accountGroupId as string) || null
+        : body.account_group_id !== undefined
+          ? (body.account_group_id as string) || null
+          : g.accountGroupId;
     getDb()
       .update(schema.generatedContent)
       .set({
@@ -791,6 +808,7 @@ export class SocialService {
         textContent: body.textContent != null ? String(body.textContent) : g.textContent,
         platforms: body.platforms != null ? toJson(body.platforms) : g.platforms,
         scheduledAt: body.scheduledAt != null ? String(body.scheduledAt) : g.scheduledAt,
+        accountGroupId: nextAccountGroupId,
         updatedAt: nowIso(),
       })
       .where(eq(schema.generatedContent.id, id))

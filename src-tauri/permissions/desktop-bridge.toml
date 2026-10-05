@@ -18,7 +18,7 @@ commands.allow = [
   "get_client_login_url",
   "verify_license",
   "get_path_for_file",
-  "run_vertaw_cli",
   "stage_url_to_temp",
   "stage_text_to_temp",
+  "pick_exe_file",
 ]

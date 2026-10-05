@@ -1,4 +1,4 @@
-import { integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 /** Drizzle schema mapped to Alembic e1 baseline tables. Migrations: drizzle/*.sql */
 
@@ -545,7 +545,35 @@ export const socialCampaign = sqliteTable('SocialCampaign', {
   useMediaFiles: integer('useMediaFiles', { mode: 'boolean' }).notNull().default(false),
   useBrandProfile: integer('useBrandProfile', { mode: 'boolean' }).notNull().default(false),
   coverImage: text('coverImage'),
+  accountGroupId: text('accountGroupId'),
 });
+
+/** 浏览器集成：账号分组 */
+export const socialAccountGroup = sqliteTable('SocialAccountGroup', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  createdAt: text('createdAt').notNull(),
+  updatedAt: text('updatedAt').notNull(),
+});
+
+/** 浏览器集成：分组下各平台与 Donut profile 绑定 */
+export const socialBrowserBinding = sqliteTable(
+  'SocialBrowserBinding',
+  {
+    id: text('id').primaryKey(),
+    groupId: text('groupId').notNull(),
+    platform: text('platform').notNull(),
+    profileId: text('profileId'),
+    profileName: text('profileName'),
+    connected: integer('connected', { mode: 'boolean' }).notNull().default(false),
+    accountName: text('accountName'),
+    accountMeta: text('accountMeta').notNull().default('{}'),
+    lastCheckedAt: text('lastCheckedAt'),
+    createdAt: text('createdAt').notNull(),
+    updatedAt: text('updatedAt').notNull(),
+  },
+  (t) => [uniqueIndex('SocialBrowserBinding_group_platform').on(t.groupId, t.platform)],
+);
 
 export const socialAccount = sqliteTable('SocialAccount', {
   id: text('id').primaryKey(),
@@ -580,6 +608,7 @@ export const generatedContent = sqliteTable('GeneratedContent', {
   publishedAt: text('publishedAt'),
   createdAt: text('createdAt').notNull(),
   updatedAt: text('updatedAt').notNull(),
+  accountGroupId: text('accountGroupId'),
 });
 
 export const contentPrompt = sqliteTable('ContentPrompt', {

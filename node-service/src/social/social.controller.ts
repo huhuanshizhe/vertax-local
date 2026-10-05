@@ -7,17 +7,22 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Query,
   Res,
   StreamableFile,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { badRequest } from '../common/errors.js';
+import { SocialBrowserService } from './social-browser.service.js';
 import { SocialService } from './social.service.js';
 
 @Controller('/api/social')
 export class SocialController {
-  constructor(@Inject(SocialService) private readonly service: SocialService) {}
+  constructor(
+    @Inject(SocialService) private readonly service: SocialService,
+    @Inject(SocialBrowserService) private readonly browser: SocialBrowserService,
+  ) {}
 
   @Get('/accounts')
   accounts() {
@@ -350,9 +355,100 @@ export class SocialController {
     return this.service.patchGeneratedText(id, body || {});
   }
 
+  @Patch('/generated-contents/:gc_id/account-group')
+  accountGroupGenerated(@Param('gc_id') id: string, @Body() body: Record<string, unknown>) {
+    return this.service.patchGenerated(id, { accountGroupId: body.accountGroupId ?? body.account_group_id });
+  }
+
   @Post('/generated-contents/:gc_id/publish')
   publish(@Param('gc_id') id: string) {
     return this.service.publishGenerated(id);
+  }
+
+  // ── Browser integration (Donut + opencli) ───────────────────
+
+  @Get('/browser/status')
+  browserStatus() {
+    return this.browser.getBrowserStatus();
+  }
+
+  @Post('/browser/start')
+  browserStart() {
+    return this.browser.startBrowser();
+  }
+
+  @Get('/browser/profiles')
+  browserProfiles() {
+    return this.browser.listProfiles();
+  }
+
+  @Get('/browser/config')
+  browserConfigGet() {
+    return this.browser.getDonutConfigPublic();
+  }
+
+  @Put('/browser/config')
+  browserConfigPut(@Body() body: { apiToken?: string; binPath?: string }) {
+    return this.browser.saveDonutConfig(body || {});
+  }
+
+  @Get('/account-groups')
+  listAccountGroups() {
+    return this.browser.listGroups();
+  }
+
+  @Post('/account-groups')
+  createAccountGroup(@Body() body: { name?: string }) {
+    return this.browser.createGroup(body || {});
+  }
+
+  @Get('/account-groups/:group_id')
+  getAccountGroup(@Param('group_id') id: string) {
+    return this.browser.getGroup(id);
+  }
+
+  @Patch('/account-groups/:group_id')
+  patchAccountGroup(@Param('group_id') id: string, @Body() body: { name?: string }) {
+    return this.browser.renameGroup(id, body || {});
+  }
+
+  @Delete('/account-groups/:group_id')
+  deleteAccountGroup(@Param('group_id') id: string) {
+    return this.browser.deleteGroup(id);
+  }
+
+  @Put('/account-groups/:group_id/bindings/:platform')
+  upsertBinding(
+    @Param('group_id') groupId: string,
+    @Param('platform') platform: string,
+    @Body() body: { profileId?: string; profileName?: string },
+  ) {
+    return this.browser.upsertBinding(groupId, platform, body || {});
+  }
+
+  @Delete('/account-groups/:group_id/bindings/:platform')
+  clearBinding(@Param('group_id') groupId: string, @Param('platform') platform: string) {
+    return this.browser.clearBinding(groupId, platform);
+  }
+
+  @Delete('/account-groups/:group_id/bindings/:platform/connection')
+  clearBindingConnection(@Param('group_id') groupId: string, @Param('platform') platform: string) {
+    return this.browser.clearBindingConnection(groupId, platform);
+  }
+
+  @Post('/account-groups/:group_id/bindings/:platform/open-window')
+  openBindingWindow(@Param('group_id') groupId: string, @Param('platform') platform: string) {
+    return this.browser.openWindow(groupId, platform);
+  }
+
+  @Post('/account-groups/:group_id/bindings/:platform/login')
+  loginBinding(@Param('group_id') groupId: string, @Param('platform') platform: string) {
+    return this.browser.login(groupId, platform);
+  }
+
+  @Post('/account-groups/:group_id/bindings/:platform/whoami')
+  whoamiBinding(@Param('group_id') groupId: string, @Param('platform') platform: string) {
+    return this.browser.whoami(groupId, platform);
   }
 
   @Post('/generated-contents/:gc_id/publish-results')

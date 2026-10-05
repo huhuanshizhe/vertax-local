@@ -131,7 +131,7 @@ export const decisionCenterFallbackSnapshot = {
       label: "发布准备",
       value: "—",
       status: "neutral" as DecisionMetricTone,
-      href: "/customer/social/integrations",
+      href: "/customer/social/browser-integrations",
     },
     {
       label: "表达基础",

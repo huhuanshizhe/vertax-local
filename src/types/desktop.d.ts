@@ -16,15 +16,10 @@ declare global {
       getTwitterOAuthUrl: () => Promise<{ ok: boolean; url?: string; error?: string }>;
       getYouTubeOAuthUrl: () => Promise<{ ok: boolean; url?: string; error?: string }>;
       getClientLoginUrl: () => Promise<{ ok: boolean; url?: string; error?: string }>;
-      runVertawCli: (
-        platform: string,
-        action: "login" | "whoami" | "help" | "publish" | string,
-        cliArgs?: string[],
-      ) => Promise<{
+      pickExeFile: () => Promise<{
         ok: boolean;
-        exit_code?: number | null;
-        stdout?: string;
-        stderr?: string;
+        path?: string;
+        cancelled?: boolean;
         error?: string;
       }>;
       stageUrlToTemp: (payload: {

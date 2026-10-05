@@ -1,11 +1,3 @@
-import type { SocialIntegrationMode } from "@/lib/app-settings/python-client";
-import {
-  getCachedSocialConnectStatuses,
-  SOCIAL_PLATFORM_IDS,
-  SOCIAL_PLATFORM_LABELS,
-  upsertCachedSocialConnectStatus,
-  writeCachedSocialConnectStatuses,
-} from "@/lib/social/connect-status-cache";
 import {
   isApiUnsupportedPlatform,
   SOCIAL_INTEGRATION_PLATFORM_IDS,
@@ -17,10 +9,6 @@ import {
   PUBLISH_CONFIG_PLATFORM_LABELS,
   upsertCachedPublishConfigStatus,
 } from "@/lib/social/publish-config-status-cache";
-import {
-  parseLoginToConnectStatus,
-  runVertawLogin,
-} from "@/lib/social/vertaw-cli";
 import type { SocialConnectStatus } from "@/lib/social/python-client";
 
 export type IntegrationStatusMap = Record<string, SocialConnectStatus>;
@@ -28,20 +16,23 @@ export type IntegrationStatusMap = Record<string, SocialConnectStatus>;
 const PLATFORM_LABELS: Record<string, string> = {
   ...SOCIAL_INTEGRATION_PLATFORM_LABELS,
   ...PUBLISH_CONFIG_PLATFORM_LABELS,
-  ...SOCIAL_PLATFORM_LABELS,
 };
 
-export function getIntegrationModeLabel(mode: SocialIntegrationMode): string {
+/** @deprecated 发布已统一浏览器路径；保留标签仅供 API 配置页展示 */
+export function getIntegrationModeLabel(mode: "browser" | "api"): string {
   return mode === "api" ? "API 集成" : "浏览器集成";
 }
 
-export function loadIntegrationStatuses(mode: SocialIntegrationMode): IntegrationStatusMap {
-  if (mode === "api") {
-    return getCachedPublishConfigStatuses([...PUBLISH_CONFIG_PLATFORM_IDS, ...SOCIAL_INTEGRATION_PLATFORM_IDS], {
-      platformLabels: PLATFORM_LABELS,
-    });
-  }
-  return getCachedSocialConnectStatuses([...SOCIAL_PLATFORM_IDS], { platformLabels: PLATFORM_LABELS });
+export function loadApiIntegrationStatuses(): IntegrationStatusMap {
+  return getCachedPublishConfigStatuses([...PUBLISH_CONFIG_PLATFORM_IDS, ...SOCIAL_INTEGRATION_PLATFORM_IDS], {
+    platformLabels: PLATFORM_LABELS,
+  });
+}
+
+/** @deprecated 使用 loadApiIntegrationStatuses 或分组绑定状态 */
+export function loadIntegrationStatuses(mode: "browser" | "api"): IntegrationStatusMap {
+  if (mode === "api") return loadApiIntegrationStatuses();
+  return {};
 }
 
 export function getPlatformStatus(
@@ -52,25 +43,22 @@ export function getPlatformStatus(
 }
 
 export function isPlatformConnected(
-  mode: SocialIntegrationMode,
   statuses: IntegrationStatusMap,
   platformId: string,
 ): boolean {
-  if (mode === "api" && isApiUnsupportedPlatform(platformId)) return false;
   return Boolean(statuses[platformId]?.connected);
 }
 
 export function isPlatformSelectable(
-  mode: SocialIntegrationMode,
   statuses: IntegrationStatusMap,
   platformId: string,
 ): boolean {
-  if (mode === "api" && isApiUnsupportedPlatform(platformId)) return false;
-  return isPlatformConnected(mode, statuses, platformId);
+  if (isApiUnsupportedPlatform(platformId)) return false;
+  return isPlatformConnected(statuses, platformId);
 }
 
-export function isPlatformUnsupported(mode: SocialIntegrationMode, platformId: string): boolean {
-  return mode === "api" && isApiUnsupportedPlatform(platformId);
+export function isPlatformUnsupported(platformId: string): boolean {
+  return isApiUnsupportedPlatform(platformId);
 }
 
 export function sanitizeBrowserAccountName(accountName?: string | null): string | null {
@@ -85,33 +73,6 @@ export function sanitizeBrowserAccountName(accountName?: string | null): string 
     return null;
   }
   return name;
-}
-
-export async function connectBrowserPlatform(platformId: string): Promise<SocialConnectStatus> {
-  const loginResult = await runVertawLogin(platformId);
-  if (!loginResult.ok) {
-    throw new Error(loginResult.error || "去连接失败");
-  }
-  const parsed = parseLoginToConnectStatus(platformId, loginResult);
-  const nextStatus: SocialConnectStatus = {
-    ...parsed,
-    accountName: sanitizeBrowserAccountName(parsed.accountName),
-  };
-  upsertCachedSocialConnectStatus(platformId, nextStatus);
-  return nextStatus;
-}
-
-export function applyBrowserPlatformStatus(
-  platformId: string,
-  rowStatus: SocialConnectStatus,
-  setStatuses: (updater: (prev: IntegrationStatusMap) => IntegrationStatusMap) => void,
-): void {
-  setStatuses((prev) => {
-    const next = { ...prev, [platformId]: rowStatus };
-    writeCachedSocialConnectStatuses(next);
-    return next;
-  });
-  upsertCachedSocialConnectStatus(platformId, rowStatus);
 }
 
 export function applyApiPlatformStatus(platformId: string, rowStatus: SocialConnectStatus): void {

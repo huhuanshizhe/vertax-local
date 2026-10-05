@@ -641,9 +641,9 @@ pub fn run() {
             commands::get_client_login_url,
             commands::verify_license,
             commands::get_path_for_file,
-            commands::run_vertaw_cli,
             commands::stage_url_to_temp,
             commands::stage_text_to_temp,
+            commands::pick_exe_file,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

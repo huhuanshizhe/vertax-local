@@ -15,6 +15,13 @@
       "when": 1727686400000,
       "tag": "0001_z3_seed_preset_marketing_strategies",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1727772800000,
+      "tag": "0002_social_browser_account_groups",
+      "breakpoints": true
     }
   ]
 }

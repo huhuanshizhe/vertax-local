@@ -31,14 +31,10 @@ import {
   updateGeneratedContentScheduledAt,
   updateGeneratedContentReview,
   updateGeneratedContentText,
+  updateGeneratedContentAccountGroup,
   getSocialAssetFilePath,
   uploadSocialAsset,
   importLocalSocialAsset,
-  completeFacebookOAuth,
-  completeLinkedInOAuth,
-  completeTikTokOAuth,
-  completeXOAuth,
-  completeYouTubeOAuth,
   type GeneratedContent,
   type SocialCampaign,
   type MarketingStrategy,
@@ -59,22 +55,19 @@ import {
   type ContentSubjectSnapshot,
 } from "@/lib/social/content-chat-protocol";
 import {
-  getAppSettings,
-  readSocialIntegrationMode,
-  type SocialIntegrationMode,
-} from "@/lib/app-settings/python-client";
-import {
   PUBLISH_CONFIG_PLATFORM_LABELS,
-  upsertCachedPublishConfigStatus,
 } from "@/lib/social/publish-config-status-cache";
 import {
-  connectBrowserPlatform,
-  getIntegrationModeLabel,
   isPlatformConnected,
-  isPlatformUnsupported,
-  loadIntegrationStatuses,
   type IntegrationStatusMap,
 } from "@/lib/social/integration-status";
+import {
+  bindingsToStatusMap,
+  getAccountGroup,
+  listAccountGroups,
+  loginBrowserBinding,
+  type SocialAccountGroup,
+} from "@/lib/social/browser-integration-client";
 import {
   hasPublishableSelection,
   publishContentSequential,
@@ -157,141 +150,59 @@ export function GeneratedContentPreviewModal({
   onContentUpdate: (updated: GeneratedContent) => void;
   strategy: MarketingStrategy | null;
 }) {
-  // Integration mode + dual-channel status
-  const [integrationMode, setIntegrationMode] = useState<SocialIntegrationMode>("browser");
-  const [apiStatuses, setApiStatuses] = useState<IntegrationStatusMap>(() =>
-    loadIntegrationStatuses("api"),
-  );
-  const [browserStatuses, setBrowserStatuses] = useState<IntegrationStatusMap>(() =>
-    loadIntegrationStatuses("browser"),
-  );
-  const activeStatuses = integrationMode === "api" ? apiStatuses : browserStatuses;
+  const [accountGroups, setAccountGroups] = useState<SocialAccountGroup[]>([]);
+  const [browserStatuses, setBrowserStatuses] = useState<IntegrationStatusMap>({});
   const [connectingPlatforms, setConnectingPlatforms] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    void getAppSettings()
-      .then((settings) => setIntegrationMode(readSocialIntegrationMode(settings)))
-      .catch(() => setIntegrationMode("browser"));
+    void listAccountGroups()
+      .then(setAccountGroups)
+      .catch(() => setAccountGroups([]));
   }, []);
 
-  // ─ API channel: connect handlers ──
-  const handleApiConnect = useCallback(async (platformId: string) => {
-    const desktop = window.vertaxDesktop;
-    const oauthUrlFn: Record<string, (() => Promise<{ ok: boolean; url?: string; error?: string }>) | undefined> = {
-      facebook: desktop?.getFacebookOAuthUrl,
-      linkedin: desktop?.getLinkedInOAuthUrl,
-      tiktok: desktop?.getTikTokOAuthUrl,
-      x: desktop?.getTwitterOAuthUrl,
-      youtube: desktop?.getYouTubeOAuthUrl,
-    };
-    const urlFn = oauthUrlFn[platformId];
-    if (!desktop?.openExternal || !urlFn) {
-      toast.error(`请在 Vertax 桌面客户端中使用 OAuth 连接 ${PUBLISH_CONFIG_PLATFORM_LABELS[platformId] || platformId}`);
+  const resolveEffectiveGroupId = useCallback(
+    (pendingGroupId: string, savedGroupId: string) =>
+      pendingGroupId || savedGroupId || content.accountGroupId || campaign?.accountGroupId || "",
+    [content.accountGroupId, campaign?.accountGroupId],
+  );
+
+  const refreshBindingsForGroup = useCallback(async (groupId: string) => {
+    if (!groupId) {
+      setBrowserStatuses({});
       return;
     }
-    setConnectingPlatforms((prev) => ({ ...prev, [platformId]: true }));
     try {
-      const oauthUrlResult = await urlFn();
-      if (!oauthUrlResult.ok || !oauthUrlResult.url) {
-        setConnectingPlatforms((prev) => ({ ...prev, [platformId]: false }));
-        toast.error(oauthUrlResult.error || "无法生成 OAuth 地址");
-        return;
-      }
-      const openResult = await desktop.openExternal(oauthUrlResult.url);
-      if (!openResult.ok) { setConnectingPlatforms((prev) => ({ ...prev, [platformId]: false })); toast.error(openResult.error || "无法打开系统浏览器"); return; }
-      toast.message(`请在系统浏览器中完成 ${PUBLISH_CONFIG_PLATFORM_LABELS[platformId] || platformId} 授权`);
-    } catch (err) { setConnectingPlatforms((prev) => ({ ...prev, [platformId]: false })); toast.error(err instanceof Error ? err.message : "启动 OAuth 失败"); }
+      const detail = await getAccountGroup(groupId);
+      setBrowserStatuses(bindingsToStatusMap(detail.platforms));
+    } catch {
+      setBrowserStatuses({});
+    }
   }, []);
 
-  // ─ OAuth listeners ──
-  useEffect(() => {
-    const desktop = window.vertaxDesktop;
-    if (!desktop) return undefined;
-
-    const completeOAuth = async (platformId: string, payload: { error?: string; errorDescription?: string; accessToken?: string; refreshToken?: string; openId?: string; expiresIn?: string | number }) => {
-      const completers: Record<string, (params: Record<string, unknown>) => Promise<{ accountName?: string; needsPageSelection?: boolean; pages?: Array<{ id: string; name: string }> }>> = {
-        facebook: (p) => completeFacebookOAuth(p as { userAccessToken: string; expiresIn?: number }),
-        linkedin: (p) => completeLinkedInOAuth(p as { userAccessToken: string; expiresIn?: number }),
-        tiktok: (p) => completeTikTokOAuth(p as { userAccessToken: string; refreshToken?: string; openId?: string; expiresIn?: number }),
-        x: (p) => completeXOAuth(p as { userAccessToken: string; refreshToken?: string; expiresIn?: number }),
-        youtube: (p) => completeYouTubeOAuth(p as { userAccessToken: string; refreshToken?: string; expiresIn?: number }),
-      };
-      const completer = completers[platformId];
-      if (payload.error) { toast.error(payload.errorDescription || payload.error || `${platformId} 授权失败`); return; }
-      const token = payload.accessToken?.trim();
-      if (!token) { return; }
+  const handleBrowserConnect = useCallback(
+    async (platformId: string, groupId: string) => {
+      if (!groupId) {
+        toast.error("请先选择账号分组");
+        return;
+      }
+      setConnectingPlatforms((prev) => ({ ...prev, [platformId]: true }));
       try {
-        const params: Record<string, unknown> = { userAccessToken: token };
-        if (payload.refreshToken) params.refreshToken = payload.refreshToken;
-        if (payload.openId) params.openId = payload.openId;
-        if (payload.expiresIn) params.expiresIn = payload.expiresIn;
-        const result = await completer(params);
-        toast.success(`${PUBLISH_CONFIG_PLATFORM_LABELS[platformId] || platformId} 已连接${result.accountName ? ` ${result.accountName}` : ''}`);
-        upsertCachedPublishConfigStatus(platformId, {
-          platform: platformId,
-          platformLabel: PUBLISH_CONFIG_PLATFORM_LABELS[platformId] || platformId,
-          connected: true,
-          accountName: result.accountName || null,
-          lastCheckedAt: new Date().toISOString(),
-          message: null,
-        });
-        setApiStatuses(loadIntegrationStatuses("api"));
+        const detail = await loginBrowserBinding(groupId, platformId);
+        setBrowserStatuses(bindingsToStatusMap(detail.platforms));
+        const binding = detail.platforms.find((p) => p.platform === platformId);
+        toast.success(
+          `${SOCIAL_INTEGRATION_PLATFORM_LABELS[platformId] || platformId} 已连接${
+            binding?.accountName ? ` ${binding.accountName}` : ""
+          }`,
+        );
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : `${platformId} OAuth 连接失败`);
+        toast.error(err instanceof Error ? err.message : "去连接失败");
       } finally {
         setConnectingPlatforms((prev) => ({ ...prev, [platformId]: false }));
       }
-    };
-
-    const removeFb = desktop.onFacebookOAuth?.((payload) => { void completeOAuth('facebook', payload); });
-    const removeLi = desktop.onLinkedInOAuth?.((payload) => { void completeOAuth('linkedin', payload); });
-    const removeTt = desktop.onTikTokOAuth?.((payload) => { void completeOAuth('tiktok', payload); });
-    const removeTw = desktop.onTwitterOAuth?.((payload) => { void completeOAuth('x', payload); });
-    const removeYt = desktop.onYouTubeOAuth?.((payload) => { void completeOAuth('youtube', payload); });
-
-    return () => {
-      removeFb?.(); removeLi?.(); removeTt?.(); removeTw?.(); removeYt?.();
-    };
-  }, []);
-
-  const handleBrowserConnect = useCallback(async (platformId: string) => {
-    setConnectingPlatforms((prev) => ({ ...prev, [platformId]: true }));
-    try {
-      const nextStatus = await connectBrowserPlatform(platformId);
-      setBrowserStatuses((prev) => ({ ...prev, [platformId]: nextStatus }));
-      toast.success(`${SOCIAL_INTEGRATION_PLATFORM_LABELS[platformId] || platformId} 已连接${nextStatus.accountName ? ` ${nextStatus.accountName}` : ""}`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "去连接失败");
-    } finally {
-      setConnectingPlatforms((prev) => ({ ...prev, [platformId]: false }));
-    }
-  }, []);
-
-  const handlePlatformConnect = useCallback(
-    (platformId: string) => {
-      if (integrationMode === "api") {
-        void handleApiConnect(platformId);
-        return;
-      }
-      void handleBrowserConnect(platformId);
     },
-    [integrationMode, handleApiConnect, handleBrowserConnect],
+    [],
   );
-
-  // ── Sync cache on focus/visibility ──
-  useEffect(() => {
-    const syncStatuses = () => {
-      setApiStatuses(loadIntegrationStatuses("api"));
-      setBrowserStatuses(loadIntegrationStatuses("browser"));
-    };
-    syncStatuses();
-    window.addEventListener("focus", syncStatuses);
-    document.addEventListener("visibilitychange", syncStatuses);
-    return () => {
-      window.removeEventListener("focus", syncStatuses);
-      document.removeEventListener("visibilitychange", syncStatuses);
-    };
-  }, []);
 
   // ── Publish state & handler ─
   const [isPublishing, setIsPublishing] = useState(false);
@@ -301,7 +212,7 @@ export function GeneratedContentPreviewModal({
   const handlePublish = useCallback(async (platforms?: string[]) => {
     if (isPublishing) return;
     const targetPlatforms = platforms || [];
-    if (!hasPublishableSelection(integrationMode, targetPlatforms, activeStatuses)) {
+    if (!hasPublishableSelection(targetPlatforms, browserStatuses)) {
       toast.error("没有已连接的平台可发布");
       return;
     }
@@ -310,10 +221,9 @@ export function GeneratedContentPreviewModal({
     setPlatformPublishErrors({});
     try {
       const result = await publishContentSequential({
-        mode: integrationMode,
         content,
         platforms: targetPlatforms,
-        statuses: activeStatuses,
+        statuses: browserStatuses,
         onContentUpdate,
         onPlatformStart: (platformId) => {
           setPublishingPlatformId(platformId);
@@ -341,9 +251,6 @@ export function GeneratedContentPreviewModal({
         }
       }
       setPlatformPublishErrors(errorMap);
-      if (result.content) {
-        onContentUpdate(result.content);
-      }
       if (result.success) {
         toast.success("发布成功！内容已推送至目标平台。");
       } else {
@@ -359,7 +266,7 @@ export function GeneratedContentPreviewModal({
       setPublishingPlatformId(null);
       setIsPublishing(false);
     }
-  }, [isPublishing, integrationMode, activeStatuses, content, onContentUpdate]);
+  }, [isPublishing, browserStatuses, content, onContentUpdate]);
 
   // ── Review handler ──
   const handleReview = useCallback(async (reviewStatus: 'approved' | 'rejected') => {
@@ -747,10 +654,37 @@ export function GeneratedContentPreviewModal({
   const isRejected = content.reviewStatus === 'rejected';
 
   // Pending state for save/revert pattern
+  const initialAccountGroupId =
+    content.accountGroupId || campaign?.accountGroupId || "";
+  const [savedAccountGroupId, setSavedAccountGroupId] = useState(initialAccountGroupId);
+  const [pendingAccountGroupId, setPendingAccountGroupId] = useState(initialAccountGroupId);
   const [savedPlatforms, setSavedPlatforms] = useState<string[]>(content.platforms || []);
   const [pendingPlatforms, setPendingPlatforms] = useState<string[]>(content.platforms || []);
   const [savedScheduledAt, setSavedScheduledAt] = useState<string | null>(content.scheduledAt || null);
   const [pendingScheduledAt, setPendingScheduledAt] = useState<string | null>(content.scheduledAt || null);
+
+  useEffect(() => {
+    const groupId = content.accountGroupId || campaign?.accountGroupId || "";
+    setSavedAccountGroupId(groupId);
+    setPendingAccountGroupId(groupId);
+    setSavedPlatforms(content.platforms || []);
+    setPendingPlatforms(content.platforms || []);
+    setSavedScheduledAt(content.scheduledAt || null);
+    setPendingScheduledAt(content.scheduledAt || null);
+    void refreshBindingsForGroup(groupId);
+  }, [content.id, content.accountGroupId, content.platforms, content.scheduledAt, campaign?.accountGroupId, refreshBindingsForGroup]);
+
+  useEffect(() => {
+    void refreshBindingsForGroup(pendingAccountGroupId);
+  }, [pendingAccountGroupId, refreshBindingsForGroup]);
+
+  const handlePlatformConnect = useCallback(
+    (platformId: string) => {
+      const groupId = resolveEffectiveGroupId(pendingAccountGroupId, savedAccountGroupId);
+      void handleBrowserConnect(platformId, groupId);
+    },
+    [pendingAccountGroupId, savedAccountGroupId, resolveEffectiveGroupId, handleBrowserConnect],
+  );
   const [isSaving, setIsSaving] = useState(false);
   const [hoveredPlatform, setHoveredPlatform] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState(content.title || "");
@@ -1047,12 +981,13 @@ export function GeneratedContentPreviewModal({
       pendingPlatforms.length !== savedPlatforms.length ||
       pendingPlatforms.some((p, i) => p !== savedPlatforms[i]);
     const timeChanged = pendingScheduledAt !== savedScheduledAt;
-    return platformsChanged || timeChanged;
-  }, [pendingPlatforms, savedPlatforms, pendingScheduledAt, savedScheduledAt]);
+    const groupChanged = pendingAccountGroupId !== savedAccountGroupId;
+    return platformsChanged || timeChanged || groupChanged;
+  }, [pendingPlatforms, savedPlatforms, pendingScheduledAt, savedScheduledAt, pendingAccountGroupId, savedAccountGroupId]);
 
   // Handle platform checkbox toggle (no immediate save)
   const handlePlatformToggle = (platformId: string) => {
-    if (!isPlatformConnected(integrationMode, activeStatuses, platformId)) return;
+    if (!isPlatformConnected(browserStatuses, platformId)) return;
     setPendingPlatforms((prev) =>
       prev.includes(platformId)
         ? prev.filter((p) => p !== platformId)
@@ -1187,6 +1122,14 @@ export function GeneratedContentPreviewModal({
         updated = await updateGeneratedContentScheduledAt(content.id, pendingScheduledAt);
         onContentUpdate(updated);
       }
+      if (pendingAccountGroupId !== savedAccountGroupId) {
+        updated = await updateGeneratedContentAccountGroup(
+          content.id,
+          pendingAccountGroupId.trim() || null,
+        );
+        onContentUpdate(updated);
+        setSavedAccountGroupId(pendingAccountGroupId);
+      }
       setSavedPlatforms([...pendingPlatforms]);
       setSavedScheduledAt(pendingScheduledAt);
       toast.success('已保存');
@@ -1201,6 +1144,11 @@ export function GeneratedContentPreviewModal({
   const handleRevert = () => {
     setPendingPlatforms([...savedPlatforms]);
     setPendingScheduledAt(savedScheduledAt);
+    setPendingAccountGroupId(savedAccountGroupId);
+  };
+
+  const handleAccountGroupChange = (value: string) => {
+    setPendingAccountGroupId(value);
   };
 
   // Navigation handlers
@@ -1296,9 +1244,9 @@ export function GeneratedContentPreviewModal({
         <div className="flex items-center gap-2">
           {(() => {
             const validSelectedCount = pendingPlatforms.filter((p) =>
-              isPlatformConnected(integrationMode, activeStatuses, p),
+              isPlatformConnected(browserStatuses, p),
             ).length;
-            const hasValidPlatform = hasPublishableSelection(integrationMode, pendingPlatforms, activeStatuses);
+            const hasValidPlatform = hasPublishableSelection(pendingPlatforms, browserStatuses);
             const isPublished = content.publishStatus === 'published';
             const publishTime = content.publishedAt ? (() => {
               try {
@@ -1321,9 +1269,6 @@ export function GeneratedContentPreviewModal({
                     </span>
                   </div>
                 )}
-                <span className="inline-flex items-center rounded-full border border-[#E8E0D0] bg-[#FAFAF8] px-2.5 py-1 text-xs font-medium text-slate-600">
-                  {getIntegrationModeLabel(integrationMode)}
-                </span>
                 <button
                   onClick={() => void handlePublish(pendingPlatforms)}
                   disabled={isPublishing || isRejected || !hasValidPlatform}
@@ -1831,6 +1776,27 @@ export function GeneratedContentPreviewModal({
 
         {/* Right: Platform selection + Scheduled time */}
         <div className="w-72 border-l border-[#E8E0D0] flex flex-col bg-[#FAFAF8]">
+          <div className="px-4 py-3 border-b border-[#E8E0D0]">
+            <h4 className="text-sm font-medium text-slate-500 mb-2">账号分组</h4>
+            <select
+              value={pendingAccountGroupId}
+              onChange={(e) => handleAccountGroupChange(e.target.value)}
+              disabled={isSaving}
+              className={`w-full rounded-xl border bg-white px-3 py-2 text-sm text-[#0B1B2B] outline-none transition-colors focus:border-[#D4AF37] ${
+                pendingAccountGroupId !== savedAccountGroupId ? "border-amber-300 ring-1 ring-amber-200/60" : "border-[#E8E0D0]"
+              }`}
+            >
+              <option value="">未选择</option>
+              {accountGroups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+            {accountGroups.length === 0 ? (
+              <p className="mt-1.5 text-xs text-slate-400">暂无分组，请先在浏览器集成页创建</p>
+            ) : null}
+          </div>
           {/* Scheduled time picker */}
           <div className="px-4 py-3 border-b border-[#E8E0D0]">
             <h4 className="text-sm font-medium text-slate-500 mb-2">发布于</h4>
@@ -1848,19 +1814,16 @@ export function GeneratedContentPreviewModal({
             <h4 className="text-sm font-medium text-[#0B1B2B]">
               {(() => {
                 const connectedCount = pendingPlatforms.filter((p) =>
-                  isPlatformConnected(integrationMode, activeStatuses, p),
+                  isPlatformConnected(browserStatuses, p),
                 ).length;
                 const unconnectedCount = pendingPlatforms.filter(
-                  (p) => !isPlatformConnected(integrationMode, activeStatuses, p) && !isPlatformUnsupported(integrationMode, p),
-                ).length;
-                const unsupportedCount = pendingPlatforms.filter((p) =>
-                  isPlatformUnsupported(integrationMode, p),
+                  (p) => !isPlatformConnected(browserStatuses, p),
                 ).length;
                 if (pendingPlatforms.length === 0) {
                   return <span className="text-slate-400">发布到 0 个平台</span>;
                 }
-                if (unconnectedCount > 0 || unsupportedCount > 0) {
-                  return <>发布到 <span className="text-slate-500">{connectedCount} 个平台</span> <span className="text-slate-400">({unconnectedCount}个未连接{unsupportedCount > 0 ? `，${unsupportedCount}个未支持` : ""})</span></>;
+                if (unconnectedCount > 0) {
+                  return <>发布到 <span className="text-slate-500">{connectedCount} 个平台</span> <span className="text-slate-400">({unconnectedCount}个未连接)</span></>;
                 }
                 return <>发布到 <span className="text-slate-500">{connectedCount} 个平台</span></>;
               })()}
@@ -1870,9 +1833,8 @@ export function GeneratedContentPreviewModal({
           {/* Platform list */}
           <div className="flex-1 overflow-y-auto p-4 space-y-2">
             {campaignPlatforms.map((platformId) => {
-              const status = activeStatuses[platformId];
-              const unsupported = isPlatformUnsupported(integrationMode, platformId);
-              const isConnected = !unsupported && isPlatformConnected(integrationMode, activeStatuses, platformId);
+              const status = browserStatuses[platformId];
+              const isConnected = isPlatformConnected(browserStatuses, platformId);
               const isConnecting = connectingPlatforms[platformId];
               const isSelected = pendingPlatforms.includes(platformId);
               const platformLabel =
@@ -1887,30 +1849,26 @@ export function GeneratedContentPreviewModal({
                 <div
                   key={platformId}
                   className={`flex items-center gap-3 rounded-lg border p-3 transition-colors ${
-                    unsupported
-                      ? 'border-[#E8E0D0] bg-slate-50'
-                      : isConnected
+                    isConnected
                       ? isSelected
                         ? 'border-[#D4AF37] bg-[#D4AF37]/5'
                         : 'border-[#E8E0D0] bg-white'
                       : 'border-[#E8E0D0] bg-white'
                   }`}
-                  onMouseEnter={() => !isConnected && !unsupported && setHoveredPlatform(platformId)}
+                  onMouseEnter={() => !isConnected && setHoveredPlatform(platformId)}
                   onMouseLeave={() => setHoveredPlatform(null)}
                 >
                   <input
                     type="checkbox"
                     checked={isSelected}
                     onChange={() => handlePlatformToggle(platformId)}
-                    disabled={!isConnected || isSaving || unsupported}
+                    disabled={!isConnected || isSaving}
                     className="w-4 h-4 rounded border-slate-300 text-[#D4AF37] focus:ring-[#D4AF37] disabled:opacity-40 disabled:cursor-not-allowed"
                   />
                   <PlatformIcon platform={platformId} size={24} />
                   <div className="flex-1 min-w-0">
                     <p className={`text-sm font-medium truncate ${isConnected ? 'text-[#0B1B2B]' : 'text-slate-400'}`}>{platformLabel}</p>
-                    {unsupported ? (
-                      <p className="text-xs text-slate-400">未支持</p>
-                    ) : isConnected ? (
+                    {isConnected ? (
                       <p className="text-xs text-green-600 flex items-center gap-1">
                         <Check size={10} />
                         {status?.accountName || '已连接'}
@@ -1947,7 +1905,7 @@ export function GeneratedContentPreviewModal({
                       </Tooltip>
                     </TooltipProvider>
                   )}
-                  {!unsupported && !isConnected && isHovered && (
+                  {!isConnected && isHovered && (
                     <button
                       onClick={(e) => { e.stopPropagation(); void handlePlatformConnect(platformId); }}
                       disabled={isConnecting}

@@ -57,6 +57,6 @@ export const BROWSER_INTEGRATION_PLATFORMS: IntegrationPlatformDef[] = [
   { id: "tiktok", name: "TikTok" },
 ];
 
-/** vertaw-cli publish：图文 vs 视频平台 */
+/** 浏览器发布：图文 vs 视频平台 */
 export const BROWSER_IMAGE_PLATFORMS = new Set(["linkedin", "x", "facebook", "instagram"]);
 export const BROWSER_VIDEO_PLATFORMS = new Set(["youtube", "tiktok"]);

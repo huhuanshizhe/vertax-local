@@ -45,6 +45,10 @@ import {
   type ContentVolumeItem,
   CONTENT_TYPE_LABELS,
 } from "@/lib/social/python-client";
+import {
+  listAccountGroups,
+  type SocialAccountGroup,
+} from "@/lib/social/browser-integration-client";
 import { StrategyFormModal } from "@/components/social/strategy-form-modal";
 import { ResourceContentViewer, ViewContentButton } from "@/components/social/resource-content-viewer";
 import { PlatformIcon, PlatformIconRow } from "@/components/social/platform-icon";
@@ -129,6 +133,7 @@ type CreateFormField =
   | "strategy"
   | "description"
   | "platformType"
+  | "accountGroup"
   | "contentVolume"
   | "dateRange";
 
@@ -291,6 +296,9 @@ export default function SocialCampaignsPage() {
   const [fileParsing, setFileParsing] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const [accountGroups, setAccountGroups] = useState<SocialAccountGroup[]>([]);
+  const [formAccountGroupId, setFormAccountGroupId] = useState("");
+
   const loadStrategies = useCallback(async () => {
     try {
       const data = await getStrategies();
@@ -349,6 +357,13 @@ export default function SocialCampaignsPage() {
     void loadStrategies();
   }, [loadInitialData, loadStrategies]);
 
+  useEffect(() => {
+    if (modalMode !== "create") return;
+    void listAccountGroups()
+      .then(setAccountGroups)
+      .catch(() => setAccountGroups([]));
+  }, [modalMode]);
+
   // IntersectionObserver for infinite scroll
   useEffect(() => {
     const sentinel = sentinelRef.current;
@@ -380,6 +395,7 @@ export default function SocialCampaignsPage() {
     setFormGoal("");
     setFormPlatforms([]);
     setFormPlatformType(null);
+    setFormAccountGroupId("");
     setFormContentVolume([]);
     setFormStartDate("");
     setFormEndDate("");
@@ -487,6 +503,7 @@ export default function SocialCampaignsPage() {
     strategy?: MarketingStrategy | null;
     description?: string;
     platformType?: "video" | "imageText" | null;
+    accountGroupId?: string;
     contentVolume?: ContentVolumeItem[];
     startDate?: string;
     endDate?: string;
@@ -494,6 +511,7 @@ export default function SocialCampaignsPage() {
     const strategy = values?.strategy === undefined ? formStrategy : values.strategy;
     const description = values?.description === undefined ? formDescription : values.description;
     const platformType = values?.platformType === undefined ? formPlatformType : values.platformType;
+    const accountGroupId = values?.accountGroupId === undefined ? formAccountGroupId : values.accountGroupId;
     const contentVolume = values?.contentVolume === undefined ? formContentVolume : values.contentVolume;
     const startDate = values?.startDate === undefined ? formStartDate : values.startDate;
     const endDate = values?.endDate === undefined ? formEndDate : values.endDate;
@@ -502,6 +520,7 @@ export default function SocialCampaignsPage() {
     if (!strategy) errors.strategy = "请选择策略";
     if (!description.trim()) errors.description = "请描述您的活动内容";
     if (!platformType) errors.platformType = "请选择平台账号类型";
+    if (!accountGroupId.trim()) errors.accountGroup = "请选择账号分组";
     if (!contentVolume.length || contentVolume.some((v) => v.count < 1)) {
       errors.contentVolume = "请设置内容量";
     }
@@ -714,6 +733,7 @@ export default function SocialCampaignsPage() {
       }
       await createCampaign({
         ...basePayload,
+        accountGroupId: formAccountGroupId.trim(),
         resources: resources.length > 0 ? resources : undefined,
         useSourceFiles: brandKitSourceOnly,
         useMediaFiles: brandKitMediaOnly,
@@ -1252,6 +1272,52 @@ export default function SocialCampaignsPage() {
                       )}
                       {createFormErrors.platformType ? (
                         <p className="mt-1.5 text-xs text-red-500">{createFormErrors.platformType}</p>
+                      ) : null}
+                    </div>
+
+                    {/* Account group */}
+                    <div>
+                      <label className="mb-2 block text-sm font-medium text-[#0B1B2B]">
+                        账号分组 <span className="text-red-400">*</span>
+                      </label>
+                      <select
+                        value={formAccountGroupId}
+                        onChange={(e) => {
+                          setFormAccountGroupId(e.target.value);
+                          if (e.target.value) clearCreateFormError("accountGroup");
+                        }}
+                        onBlur={() => {
+                          const msg = !formAccountGroupId.trim() ? "请选择账号分组" : undefined;
+                          setCreateFormErrors((prev) => {
+                            const next = { ...prev };
+                            if (msg) next.accountGroup = msg;
+                            else delete next.accountGroup;
+                            return next;
+                          });
+                        }}
+                        aria-invalid={Boolean(createFormErrors.accountGroup)}
+                        className={`w-full rounded-xl border bg-white px-4 py-3 text-sm outline-none transition-colors focus:border-[#D4AF37] ${
+                          createFormErrors.accountGroup
+                            ? "border-red-400 text-[#0B1B2B]"
+                            : formAccountGroupId
+                              ? "border-[#E8E0D0] text-[#0B1B2B]"
+                              : "border-[#E8E0D0] text-slate-400"
+                        }`}
+                      >
+                        <option value="">请选择账号分组</option>
+                        {accountGroups.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.name}
+                          </option>
+                        ))}
+                      </select>
+                      {accountGroups.length === 0 ? (
+                        <p className="mt-1.5 text-xs text-slate-400">
+                          暂无分组，请先在「社媒 → 浏览器集成」中创建
+                        </p>
+                      ) : null}
+                      {createFormErrors.accountGroup ? (
+                        <p className="mt-1.5 text-xs text-red-500">{createFormErrors.accountGroup}</p>
                       ) : null}
                     </div>
 

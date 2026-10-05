@@ -446,6 +446,7 @@ export type SocialCampaign = {
   coverImage: string | null;
   metadata: Record<string, unknown>;
   contentVolume?: ContentVolumeItem[];
+  accountGroupId?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -494,6 +495,7 @@ export function createCampaign(input: {
   useBrandProfile?: boolean;
   contentVolume?: ContentVolumeItem[];
   metadata?: Record<string, unknown>;
+  accountGroupId?: string | null;
 }): Promise<SocialCampaign> {
   return requestSocial<SocialCampaign>('campaigns', {
     method: 'POST',
@@ -522,6 +524,7 @@ export function updateCampaign(
     useSourceFiles?: boolean;
     useMediaFiles?: boolean;
     useBrandProfile?: boolean;
+    accountGroupId?: string | null;
   },
 ): Promise<SocialCampaign> {
   return requestSocial<SocialCampaign>(`campaigns/${campaignId}`, {
@@ -632,6 +635,7 @@ export type GeneratedContent = {
   error: string | null;
   publishStatus: 'unpublished' | 'published' | 'failed';
   publishedAt: string | null;
+  accountGroupId?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -678,6 +682,19 @@ export function updateGeneratedContentPlatforms(gcId: string, platforms: string[
     method: 'PATCH',
     body: JSON.stringify({ platforms }),
   });
+}
+
+export function updateGeneratedContentAccountGroup(
+  gcId: string,
+  accountGroupId: string | null,
+): Promise<GeneratedContent> {
+  return requestSocial<GeneratedContent>(
+    `generated-contents/${encodeURIComponent(gcId)}/account-group`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ accountGroupId }),
+    },
+  );
 }
 
 export function updateGeneratedContentScheduledAt(gcId: string, scheduledAt: string): Promise<GeneratedContent> {

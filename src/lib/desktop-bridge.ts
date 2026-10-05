@@ -82,8 +82,8 @@ export function installVertaxDesktopBridge(): void {
     getTwitterOAuthUrl: async () => invoke("get_twitter_oauth_url"),
     getYouTubeOAuthUrl: async () => invoke("get_youtube_oauth_url"),
     getClientLoginUrl: async () => invoke("get_client_login_url"),
-    runVertawCli: async (platform, action, cliArgs) =>
-      invoke("run_vertaw_cli", { platform, action, cliArgs: cliArgs ?? null }),
+    pickExeFile: async () =>
+      invoke<{ ok: boolean; path?: string; cancelled?: boolean; error?: string }>("pick_exe_file"),
     stageUrlToTemp: async (payload) =>
       invoke<{ ok: boolean; path?: string; error?: string }>("stage_url_to_temp", {
         sourceUrl: payload.sourceUrl,

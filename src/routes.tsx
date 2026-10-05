@@ -16,6 +16,7 @@ const SocialCampaignsPage = lazy(() => import("@/pages/customer/social/campaigns
 const SocialCampaignDetailPage = lazy(() => import("@/pages/customer/social/campaign-detail"));
 const SocialCalendarPage = lazy(() => import("@/pages/customer/social/calendar"));
 const SocialIntegrationsPage = lazy(() => import("@/pages/customer/social/integrations"));
+const SocialBrowserIntegrationsPage = lazy(() => import("@/pages/customer/social/browser-integrations"));
 const RadarIndexPage = lazy(() => import("@/pages/customer/radar/index"));
 const RadarCandidatesPage = lazy(() => import("@/pages/customer/radar/candidates"));
 const RadarProspectsPage = lazy(() => import("@/pages/customer/radar/prospects"));
@@ -56,6 +57,7 @@ export const appRoutes: RouteObject[] = [
           { path: "social/campaigns", element: <Suspense fallback={null}><SocialCampaignsPage /></Suspense> },
           { path: "social/campaigns/:id", element: <Suspense fallback={null}><SocialCampaignDetailPage /></Suspense> },
           { path: "social/calendar", element: <Suspense fallback={null}><SocialCalendarPage /></Suspense> },
+          { path: "social/browser-integrations", element: <Suspense fallback={null}><SocialBrowserIntegrationsPage /></Suspense> },
           { path: "social/integrations", element: <Suspense fallback={null}><SocialIntegrationsPage /></Suspense> },
           { path: "growth", element: <Navigate to="/customer/growth/topics" replace /> },
           { path: "growth/topics", element: <Suspense fallback={null}><GrowthTopicsPage /></Suspense> },

@@ -26,6 +26,7 @@ import {
   CalendarDays,
   Lightbulb,
   Plug,
+  Monitor,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -172,7 +173,8 @@ export const navConfig: NavItem[] = [
       { key: 'calendar', label: '营销日历', href: '/customer/social/calendar', icon: CalendarDays, order: 0 },
       { key: 'campaigns', label: '营销活动', href: '/customer/social/campaigns', icon: Target, order: 0.5 },
       { key: 'strategies', label: '营销策略', href: '/customer/social/strategies', icon: Lightbulb, order: 0.7 },
-      { key: 'integrations', label: '集成配置', href: '/customer/social/integrations', icon: Plug, order: 2 },
+      { key: 'browser-integrations', label: '浏览器集成', href: '/customer/social/browser-integrations', icon: Monitor, order: 1.5 },
+      { key: 'integrations', label: 'API 配置', href: '/customer/social/integrations', icon: Plug, order: 2 },
     ],
   },
 

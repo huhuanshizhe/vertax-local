@@ -27,7 +27,9 @@
     "test:e2e": "playwright test",
     "test:stack": "node scripts/run-test-stack.mjs",
     "test:all": "pnpm run test:stack",
-    "test:ci": "pnpm run test:stack"
+    "test:ci": "pnpm run test:stack",
+    "opencli": "opencli",
+    "opencli:doctor": "opencli doctor"
   },
   "packageManager": "pnpm@11.2.2",
   "engines": {
@@ -58,6 +60,8 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@vitejs/plugin-react": "^6.0.2",
+    "@woosau/fingerprint-browser-control": "^0.1.2",
+    "@woosau/opencli": "1.8.6-260804.3",
     "ai": "^6.0.184",
     "ali-oss": "^6.23.0",
     "antd": "^6.4.3",

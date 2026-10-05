@@ -58,6 +58,7 @@ import {
   retryGeneratedContent,
   updateGeneratedContentPlatforms,
   updateGeneratedContentScheduledAt,
+  updateGeneratedContentAccountGroup,
   type SocialCampaign,
   type CampaignResourceItem,
   type WebpageFetchResult,
@@ -68,6 +69,10 @@ import {
   type PublishResult,
   CONTENT_TYPE_LABELS,
 } from "@/lib/social/python-client";
+import {
+  listAccountGroups,
+  type SocialAccountGroup,
+} from "@/lib/social/browser-integration-client";
 import { CoverImagePicker } from "@/components/social/cover-image-picker";
 import { ResourceContentViewer, ViewContentButton, SourceFileButton, ViewSourceFileButton } from "@/components/social/resource-content-viewer";
 import { PlatformIcon, PlatformIconRow } from "@/components/social/platform-icon";
@@ -185,6 +190,9 @@ function PromptCard({
   isGeneratingContent,
   generated,
   onScrollToContent,
+  linkedContent,
+  accountGroups,
+  onAccountGroupChange,
 }: {
   prompt: ContentPrompt;
   campaign: SocialCampaign;
@@ -208,6 +216,9 @@ function PromptCard({
   isGeneratingContent?: boolean;
   generated?: boolean;
   onScrollToContent?: (promptId: string) => void;
+  linkedContent?: GeneratedContent | null;
+  accountGroups: SocialAccountGroup[];
+  onAccountGroupChange?: (gcId: string, accountGroupId: string | null) => void | Promise<void>;
 }) {
   const typeLabel = CONTENT_TYPE_LABELS[prompt.contentType] || prompt.contentType;
   const isGenerating = prompt.status === "generating" || prompt.status === "processing";
@@ -344,6 +355,9 @@ function PromptCard({
     : (savedPlatforms ?? prompt.platforms ?? []);
   const selectedPlatformCount = displayPlatforms.length;
 
+  const linkedGroupId =
+    linkedContent?.accountGroupId ?? campaign.accountGroupId ?? "";
+
   return (
     <div className="rounded-xl border border-[#E8E0D0] bg-white p-4">
       <div className="flex items-start justify-between gap-3 mb-2">
@@ -410,6 +424,30 @@ function PromptCard({
                   </div>
                 )}
               </div>
+              {generated &&
+                linkedContent &&
+                linkedContent.publishStatus === "published" &&
+                accountGroups.length > 0 && (
+                <>
+                  <span className="text-xs text-slate-400">账号分组</span>
+                  <select
+                    value={linkedGroupId}
+                    onChange={(e) => {
+                      const next = e.target.value || null;
+                      void onAccountGroupChange?.(linkedContent.id, next);
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    className="rounded-md border border-[#E8E0D0] bg-white px-2 py-0.5 text-xs text-slate-600 outline-none focus:border-[#D4AF37]"
+                  >
+                    <option value="">未选择</option>
+                    {accountGroups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
             </>
           )}
         </div>
@@ -680,6 +718,10 @@ export default function CampaignDetailPage() {
   // Platform type (locked from creation)
   const [platformType, setPlatformType] = useState<"video" | "imageText" | null>(null);
 
+  const [accountGroups, setAccountGroups] = useState<SocialAccountGroup[]>([]);
+  const [editAccountGroupId, setEditAccountGroupId] = useState("");
+  const [originalAccountGroupId, setOriginalAccountGroupId] = useState("");
+
   // Brand kit toggles
   const [useSourceFiles, setUseSourceFiles] = useState(false);
   const [useMediaFiles, setUseMediaFiles] = useState(false);
@@ -693,7 +735,8 @@ export default function CampaignDetailPage() {
   // Check if schedule has unsaved changes
   const scheduleDirty =
     editStartDate !== originalStartDate ||
-    editEndDate !== originalEndDate;
+    editEndDate !== originalEndDate ||
+    editAccountGroupId !== originalAccountGroupId;
 
   const loadData = useCallback(async () => {
     if (!id) return;
@@ -714,6 +757,9 @@ export default function CampaignDetailPage() {
         setOriginalEndDate(ed);
         // Use platformType from campaign data
         setPlatformType((camp.platformType as "video" | "imageText" | null) || null);
+        const agId = camp.accountGroupId || "";
+        setEditAccountGroupId(agId);
+        setOriginalAccountGroupId(agId);
         // Brand kit toggles
         setUseSourceFiles(camp.useSourceFiles || false);
         setUseMediaFiles(camp.useMediaFiles || false);
@@ -737,6 +783,12 @@ export default function CampaignDetailPage() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    void listAccountGroups()
+      .then(setAccountGroups)
+      .catch(() => setAccountGroups([]));
+  }, []);
 
   // Load content prompts
   const loadContentPrompts = useCallback(async () => {
@@ -1085,10 +1137,17 @@ export default function CampaignDetailPage() {
     try {
       const sd = editStartDate ? new Date(editStartDate + "T00:00:00+08:00") : null;
       const ed = editEndDate ? new Date(editEndDate + "T00:00:00+08:00") : null;
-      const updated = await updateCampaign(campaign.id, { startDate: sd, endDate: ed });
+      const updated = await updateCampaign(campaign.id, {
+        startDate: sd,
+        endDate: ed,
+        accountGroupId: editAccountGroupId.trim() || null,
+      });
       setCampaign(updated);
       setOriginalStartDate(editStartDate);
       setOriginalEndDate(editEndDate);
+      const savedAg = updated.accountGroupId || "";
+      setEditAccountGroupId(savedAg);
+      setOriginalAccountGroupId(savedAg);
       toast.success("排期已保存");
     } catch {
       toast.error("保存失败");
@@ -1100,7 +1159,18 @@ export default function CampaignDetailPage() {
     setEditEndDate(originalEndDate);
     editStartDateRef.current = originalStartDate;
     editEndDateRef.current = originalEndDate;
+    setEditAccountGroupId(originalAccountGroupId);
     setScheduleErrors({});
+  };
+
+  const handleGeneratedContentAccountGroup = async (gcId: string, accountGroupId: string | null) => {
+    try {
+      const updated = await updateGeneratedContentAccountGroup(gcId, accountGroupId);
+      setGeneratedContents((prev) => prev.map((gc) => (gc.id === updated.id ? updated : gc)));
+      toast.success("账号分组已更新");
+    } catch {
+      toast.error("更新账号分组失败");
+    }
   };
 
   // ─── Brand kit toggle (immediate save) ───
@@ -1749,6 +1819,30 @@ export default function CampaignDetailPage() {
               )}
             </div>
           </div>
+
+          <div className="flex items-start gap-6">
+            <div className="w-36 shrink-0 flex items-center gap-2 text-sm text-slate-500">
+              <FolderOpen size={16} className="text-slate-400" />
+              账号分组
+            </div>
+            <div className="flex-1 max-w-xs">
+              <select
+                value={editAccountGroupId}
+                onChange={(e) => setEditAccountGroupId(e.target.value)}
+                className="w-full rounded-xl border border-[#E8E0D0] bg-white px-4 py-2.5 text-sm text-[#0B1B2B] outline-none transition-colors focus:border-[#D4AF37]"
+              >
+                <option value="">未选择</option>
+                {accountGroups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+              {accountGroups.length === 0 ? (
+                <p className="mt-1.5 text-xs text-slate-400">暂无账号分组，请先在浏览器集成页创建</p>
+              ) : null}
+            </div>
+          </div>
         </div>
       </div>
 
@@ -1930,7 +2024,15 @@ export default function CampaignDetailPage() {
             </p>
 
             <div className="space-y-4">
-              {prompts.map((prompt) => (
+              {prompts.map((prompt) => {
+                const linkedContent = [...generatedContents]
+                  .filter((g) => g.promptId === prompt.id)
+                  .sort((a, b) => {
+                    const da = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+                    const db = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+                    return db - da;
+                  })[0] ?? null;
+                return (
                 <PromptCard
                   key={prompt.id}
                   prompt={prompt}
@@ -1952,8 +2054,12 @@ export default function CampaignDetailPage() {
                       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
                     }
                   }}
+                  linkedContent={linkedContent}
+                  accountGroups={accountGroups}
+                  onAccountGroupChange={handleGeneratedContentAccountGroup}
                 />
-              ))}
+              );
+              })}
               {prompts.length === 0 && (
                 <div className="rounded-xl border-2 border-dashed border-[#E8E0D0] bg-[#FAFAF8] p-8 text-center">
                   <p className="text-sm text-slate-400">暂无提示词。提示词会在活动创建后根据内容量配置自动生成，您也可以点击上方「添加提示词」手动添加。</p>
