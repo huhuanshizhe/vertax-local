@@ -1,41 +1,121 @@
 import { HumanMessage, SystemMessage } from '@langchain/core/messages';
-import { createChatModel, readLlmEnv } from '../agent/llm.js';
+import { chatJsonSchema, createChatModel, readLlmEnv, type JsonSchemaSpec } from '../agent/llm.js';
 import { formatTargetRegionPromptList, normalizeTargetRegions } from './target-regions.js';
 
 export const MAX_DOC_PER_GROUP = 10;
 export const MAX_DOC_TEXT_CHARS = 15_000;
 
+const STRING_ARRAY = { type: 'array', items: { type: 'string' } } as const;
+
+const PROFILE_ANALYZE_SCHEMA: JsonSchemaSpec = {
+  name: 'company_profile_analysis',
+  strict: true,
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    required: [
+      'companyName',
+      'companyIntro',
+      'coreProducts',
+      'techAdvantages',
+      'scenarios',
+      'differentiators',
+      'targetIndustries',
+      'targetRegions',
+      'buyerPersonas',
+      'painPoints',
+      'buyingTriggers',
+    ],
+    properties: {
+      companyName: { type: 'string' },
+      companyIntro: { type: 'string' },
+      coreProducts: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['name', 'description', 'highlights'],
+          properties: {
+            name: { type: 'string' },
+            description: { type: 'string' },
+            highlights: STRING_ARRAY,
+          },
+        },
+      },
+      techAdvantages: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['title', 'description'],
+          properties: {
+            title: { type: 'string' },
+            description: { type: 'string' },
+          },
+        },
+      },
+      scenarios: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['industry', 'scenario', 'value'],
+          properties: {
+            industry: { type: 'string' },
+            scenario: { type: 'string' },
+            value: { type: 'string' },
+          },
+        },
+      },
+      differentiators: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['point', 'description'],
+          properties: {
+            point: { type: 'string' },
+            description: { type: 'string' },
+          },
+        },
+      },
+      targetIndustries: STRING_ARRAY,
+      targetRegions: STRING_ARRAY,
+      buyerPersonas: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['role', 'title', 'concerns'],
+          properties: {
+            role: { type: 'string' },
+            title: { type: 'string' },
+            concerns: STRING_ARRAY,
+          },
+        },
+      },
+      painPoints: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['pain', 'howWeHelp'],
+          properties: {
+            pain: { type: 'string' },
+            howWeHelp: { type: 'string' },
+          },
+        },
+      },
+      buyingTriggers: STRING_ARRAY,
+    },
+  },
+};
+
 const ANALYZE_SYSTEM_PROMPT_TEMPLATE = `你是一个专业的B2B企业分析师，擅长从企业资料中提炼企业能力画像。
 
 你的任务是分析用户提供的企业资料（可能包括公司介绍、产品资料、技术文档等），提炼出结构化的企业能力画像。
 
-请严格按照以下 JSON 格式输出，不要添加任何额外文字：
-
-{
-  "companyName": "企业名称",
-  "companyIntro": "一段话概括企业定位和核心业务（100-200字）",
-  "coreProducts": [
-    { "name": "产品/服务名称", "description": "简要描述", "highlights": ["亮点1", "亮点2"] }
-  ],
-  "techAdvantages": [
-    { "title": "技术优势标题", "description": "具体说明" }
-  ],
-  "scenarios": [
-    { "industry": "适用行业", "scenario": "具体应用场景", "value": "为客户带来的价值" }
-  ],
-  "differentiators": [
-    { "point": "差异化要点", "description": "相比竞品的优势说明" }
-  ],
-  "targetIndustries": ["目标行业1", "目标行业2"],
-  "targetRegions": ["US", "southeast_asia"],
-  "buyerPersonas": [
-    { "role": "决策者角色", "title": "典型职位", "concerns": ["关注点1", "关注点2"] }
-  ],
-  "painPoints": [
-    { "pain": "客户痛点", "howWeHelp": "我们如何解决" }
-  ],
-  "buyingTriggers": ["购买触发因素1", "购买触发因素2"]
-}
+请严格按 schema 输出 JSON 对象，不要添加任何额外文字。
 
 注意：
 - 如果某个字段从资料中确实无法推断，使用空数组 []；但 \`targetRegions\` 应尽量给出合理推断
@@ -138,10 +218,21 @@ export async function summarizeGroup(materials: string[]): Promise<string> {
 export async function analyzeProfile(
   materials: string[],
 ): Promise<{ analysis: ProfileAnalysis; model: string; rawText: string }> {
+  const env = readLlmEnv();
   const user = `请分析以下企业资料，提炼企业能力画像：\n\n${materials.join('\n\n---\n\n')}`;
-  const { content, model } = await chatText(buildAnalyzeSystemPrompt(), user);
-  const parsed = parseJsonText(content);
-  return { analysis: normalizeAnalysis(parsed), model, rawText: content };
+  const parsed = await chatJsonSchema<Record<string, unknown>>({
+    system: buildAnalyzeSystemPrompt(),
+    user,
+    schema: PROFILE_ANALYZE_SCHEMA,
+    temperature: 0.2,
+    timeout: 180_000,
+    maxTokens: 8192,
+  });
+  return {
+    analysis: normalizeAnalysis(parsed),
+    model: env.model,
+    rawText: JSON.stringify(parsed),
+  };
 }
 
 export function batchMaterials<T>(items: T[], size: number): T[][] {

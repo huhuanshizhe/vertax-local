@@ -1,17 +1,100 @@
-import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { Logger } from '@nestjs/common';
 import { asc, desc, eq } from 'drizzle-orm';
-import { createChatModel, readLlmEnv } from '../agent/llm.js';
+import { chatJsonSchema, readLlmEnv, type JsonSchemaSpec } from '../agent/llm.js';
 import { parseJson } from '../common/json.js';
 import { resolveOwnerUserId } from '../common/owner.js';
 import { getDb, schema } from '../db/index.js';
-import { extractJsonObject } from './outreach-json.js';
 import { OutreachBusinessError } from './outreach.errors.js';
 import { completeJobState, readJobState } from './outreach.job-state.js';
 import { evaluateContactPrerequisite } from './dossier-run.js';
 import * as repo from './outreach.repository.js';
 
 const logger = new Logger('OutreachPack');
+
+const STRING_ARRAY = { type: 'array', items: { type: 'string' } } as const;
+
+const OUTREACH_PACK_SCHEMA: JsonSchemaSpec = {
+  name: 'outreach_pack',
+  strict: true,
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['outreachPack'],
+    properties: {
+      outreachPack: {
+        type: 'object',
+        additionalProperties: false,
+        required: [
+          'forPersona',
+          'forTier',
+          'openings',
+          'emails',
+          'playbook',
+          'evidenceMap',
+          'warnings',
+        ],
+        properties: {
+          forPersona: { type: 'string' },
+          forTier: { type: 'string', enum: ['A', 'B', 'C'] },
+          openings: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['text', 'evidenceIds'],
+              properties: {
+                text: { type: 'string' },
+                evidenceIds: STRING_ARRAY,
+              },
+            },
+          },
+          emails: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['subject', 'body', 'evidenceIds'],
+              properties: {
+                subject: { type: 'string' },
+                body: { type: 'string' },
+                evidenceIds: STRING_ARRAY,
+              },
+            },
+          },
+          playbook: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['replyType', 'goal', 'responseTemplate', 'nextStepTasks', 'evidenceIds'],
+              properties: {
+                replyType: { type: 'string' },
+                goal: { type: 'string' },
+                responseTemplate: { type: 'string' },
+                nextStepTasks: STRING_ARRAY,
+                evidenceIds: STRING_ARRAY,
+              },
+            },
+          },
+          evidenceMap: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['label', 'evidenceId', 'why'],
+              properties: {
+                label: { type: 'string' },
+                evidenceId: { type: 'string' },
+                why: { type: 'string' },
+              },
+            },
+          },
+          warnings: STRING_ARRAY,
+        },
+      },
+    },
+  },
+};
 
 type EvidenceItem = {
   id: string;
@@ -449,25 +532,21 @@ export async function executeOutreachPackRun(opts: {
         null,
         2,
       ) +
-      '\n\n请严格输出 JSON，不要输出解释，只能填写真实 evidence id，不要输出 E1/E2 这类占位编号。';
+      '\n\n请严格按 schema 输出 JSON，不要输出解释，只能填写真实 evidence id，不要输出 E1/E2 这类占位编号。';
 
-    const model = createChatModel({
-      thinking: false,
+    const parsed = await chatJsonSchema<Record<string, unknown>>({
+      system:
+        '你是 B2B 出海获客文案与合规官。请基于我方客户画像、证据库、目标跟进公司和联系人，' +
+        '输出结构化 JSON 外联方案。必须包含：开场白、邮件模板、跟进剧本、合规提醒。' +
+        '核心主张优先关联证据，若没有合适证据则 evidenceIds 留空。不要输出匹配营销内容。',
+      user: prompt,
+      schema: OUTREACH_PACK_SCHEMA,
       temperature: 0.4,
       timeout: 180_000,
       maxTokens: 3000,
     });
-    const aiResp = await model.invoke([
-      new SystemMessage(
-        '你是 B2B 出海获客文案与合规官。请基于我方客户画像、证据库、目标跟进公司和联系人，' +
-          '输出结构化 JSON 外联方案。必须包含：开场白、邮件模板、跟进剧本、合规提醒。' +
-          '核心主张优先关联证据，若没有合适证据则 evidenceIds 留空。不要输出匹配营销内容。',
-      ),
-      new HumanMessage(prompt),
-    ]);
-    const raw = typeof aiResp.content === 'string' ? aiResp.content : String(aiResp.content ?? '');
     let output = normalizeOutreachPackOutput(
-      extractJsonObject(raw),
+      parsed,
       company.tier,
       String(profile.signature_name || '我司'),
     );

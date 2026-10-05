@@ -262,7 +262,7 @@ async function main() {
     ...stackEnv,
     VERTAX_DISABLE_QUEUE: '0',
     VERTAX_STACK_EXTERNAL: '1',
-    WORKER_CONCURRENCY: '4',
+    WORKER_CONCURRENCY: process.env.WORKER_CONCURRENCY || '16',
     PORT: nestPort,
     BACKEND_PORT: nestPort,
   };
@@ -301,6 +301,30 @@ async function main() {
       VERTAX_DISABLE_QUEUE: '0',
     },
   );
+
+  // Drain leftover BullMQ jobs from pipeline (discovery/enrich) before UI fullstack.
+  log('phase: flush redis + pause discovery before Playwright');
+  await pingAndFlushRedis(redisUrl);
+  try {
+    await fetch(`${backendUrl}/api/auth/client-user/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userId: 'stack-playwright',
+        name: 'Stack Playwright',
+        email: 'stack-pw@vertax.test',
+      }),
+      signal: AbortSignal.timeout(8_000),
+    });
+    await fetch(`${backendUrl}/api/radar/workspace/discovery-settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+      signal: AbortSignal.timeout(8_000),
+    });
+  } catch (e) {
+    log(`warn: pause discovery before Playwright: ${e}`);
+  }
 
   // 4) Playwright fullstack
   // Prefer machine-global browsers (%LOCALAPPDATA%\ms-playwright). Cursor agent sandboxes

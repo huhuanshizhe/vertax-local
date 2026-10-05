@@ -1,6 +1,6 @@
-import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { Logger } from '@nestjs/common';
-import { createChatModel } from '../agent/llm.js';
+import { chatJsonSchema, type JsonSchemaSpec } from '../agent/llm.js';
+import { isProviderQuotaOrBillingError, logSearchProviderFailure } from '../common/provider-errors.js';
 import type { schema } from '../db/index.js';
 import { buildCandidateIdentity, extractRootDomain } from './candidate-identity.js';
 import { searchExa, searchTavily } from './discovery-search.js';
@@ -12,7 +12,7 @@ type CandidateRow = typeof schema.pyRadarCandidates.$inferSelect;
 const CONTACT_EXTRACT_PROMPT = `你是企业联系方式清洗器。请基于输入文本、候选邮箱和候选电话，提取真实可靠的公司公开联系方式。
 
 输出要求：
-1. 只输出 JSON 对象，不要输出其他文字。
+1. 只输出符合 schema 的 JSON 对象，不要输出其他文字。
 2. 结构固定：
 {
     "emails": ["邮箱1"],
@@ -40,6 +40,20 @@ const CONTACT_EXTRACT_PROMPT = `你是企业联系方式清洗器。请基于输
     - 宁可少做一步规范化，也不要把国家码猜错。
 7. 不要编造输入中不存在的联系方式。
 `;
+
+const CONTACT_EXTRACT_SCHEMA: JsonSchemaSpec = {
+  name: 'contact_extract',
+  strict: true,
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['emails', 'phones'],
+    properties: {
+      emails: { type: 'array', items: { type: 'string' } },
+      phones: { type: 'array', items: { type: 'string' } },
+    },
+  },
+};
 
 const EXCLUDED_EMAIL_SNIPPETS = new Set(['noreply', 'no-reply', 'example.com', 'test.com']);
 const DATE_LIKE_PHONE_PATTERNS = [/^\d{4}-\d{2}-\d{2}(?:\s+\d+)?$/, /^\d{4}\/\d{1,2}\/\d{1,2}(?:\s+\d+)?$/];
@@ -87,20 +101,6 @@ const PHONE_COUNTRY_CODE_MAP: Record<string, string> = {
   US: '1',
   VN: '84',
 };
-
-function safeJsonObject(raw: string): Record<string, unknown> {
-  let text = raw.trim();
-  if (text.startsWith('```')) {
-    text = text.replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
-  }
-  const match = /\{[\s\S]*\}/.exec(text);
-  if (match) text = match[0];
-  const parsed = JSON.parse(text) as unknown;
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('LLM output is not a JSON object');
-  }
-  return parsed as Record<string, unknown>;
-}
 
 function normalizeHomepageUrl(website: string | null | undefined): string | null {
   if (!website) return null;
@@ -213,10 +213,14 @@ async function buildFetchUrlList(candidate: CandidateRow): Promise<{
         urlEntries.push({ url, source: sourceName, snippet });
       }
     } catch (exc) {
-      logger.warn(
-        `radar contact page ${sourceName} search failed for ${candidate.companyName}: ${exc instanceof Error ? exc.message : String(exc)}`,
+      logSearchProviderFailure(
+        logger,
+        `radar contact page ${sourceName} search failed for ${candidate.companyName}`,
+        exc,
       );
-      sourceErrors[`${sourceName}:${query}`] = exc instanceof Error ? exc.message : String(exc);
+      if (!isProviderQuotaOrBillingError(exc)) {
+        sourceErrors[`${sourceName}:${query}`] = exc instanceof Error ? exc.message : String(exc);
+      }
     }
   }
 
@@ -421,18 +425,14 @@ async function refineCandidateContactsWithLlm(
   };
 
   try {
-    const model = createChatModel({
-      thinking: false,
+    const parsed = await chatJsonSchema<{ emails: string[]; phones: string[] }>({
+      system: CONTACT_EXTRACT_PROMPT,
+      user: JSON.stringify(promptPayload),
+      schema: CONTACT_EXTRACT_SCHEMA,
       temperature: 0.1,
       timeout: CONTACT_EXTRACTION_TIMEOUT_MS,
       maxTokens: 1200,
     });
-    const res = await model.invoke([
-      new SystemMessage(CONTACT_EXTRACT_PROMPT),
-      new HumanMessage(JSON.stringify(promptPayload)),
-    ]);
-    const content = typeof res.content === 'string' ? res.content : String(res.content ?? '');
-    const parsed = safeJsonObject(content);
     const llmEmails = Array.isArray(parsed.emails) ? parsed.emails : [];
     const llmPhones = Array.isArray(parsed.phones) ? parsed.phones : [];
     const normalizedEmails = normalizeContactEmails(

@@ -1,5 +1,4 @@
-import { HumanMessage, SystemMessage } from '@langchain/core/messages';
-import { createChatModel } from '../agent/llm.js';
+import { chatJsonSchema, type JsonSchemaSpec } from '../agent/llm.js';
 import { expandToIsoCodes, isoToNameEn } from '../company-profile/target-regions.js';
 
 export const DISCOVERY_KEYWORD_POOL_SIZE = 10;
@@ -17,14 +16,14 @@ product phrases (variants, use-cases, specs, adjacent SKUs). These are ENTITY ph
 full search queries — do NOT add buyer roles like distributor/hospital unless part of the product name.
 
 Rules:
-1. Output ONLY a JSON string array (no markdown, no commentary).
+1. Output ONLY a JSON object { "items": string[] } (no markdown, no commentary).
 2. Each phrase should be 2–6 words, concrete product language.
 3. Do NOT include any country or city names.
 4. Do NOT include company brand names of the seller.
 5. Vary phrasing so different seeds produce different expansions of the same core products.
 
 Example:
-["veterinary orthopedic locking plate", "small animal TPLO implant kit"]
+{"items":["veterinary orthopedic locking plate","small animal TPLO implant kit"]}
 `;
 
 const INDUSTRY_LONGTAIL_PROMPT = `You are a B2B industry taxonomy expert.
@@ -34,14 +33,14 @@ industry / vertical phrases (sub-segments, buyer verticals, adjacent markets). T
 phrases, not full search queries.
 
 Rules:
-1. Output ONLY a JSON string array (no markdown, no commentary).
+1. Output ONLY a JSON object { "items": string[] } (no markdown, no commentary).
 2. Each phrase should be 2–6 words, concrete industry language.
 3. Do NOT include any country or city names.
 4. Do NOT include company brand names.
 5. Vary phrasing so different seeds produce different expansions of the same industries.
 
 Example:
-["companion animal specialty clinics", "veterinary referral hospitals"]
+{"items":["companion animal specialty clinics","veterinary referral hospitals"]}
 `;
 
 const LONG_TAIL_KEYWORD_PROMPT = `You are a B2B outbound search-query expert.
@@ -53,7 +52,7 @@ The profile's coreProducts and targetIndustries may already be long-tail entity 
 use them as building blocks and combine with buyer type / scenario.
 
 Rules:
-1. Output ONLY a JSON string array (no markdown, no commentary).
+1. Output ONLY a JSON object { "items": string[] } (no markdown, no commentary).
 2. Each phrase should be 3–8 words, specific (product + buyer type / scenario), not generic words like "company" alone.
 3. Do NOT include any country or city names.
 4. Do NOT include the seller's own company name.
@@ -61,8 +60,21 @@ Rules:
 6. Vary phrases so repeated runs with different seeds produce different sets.
 
 Example:
-["veterinary orthopedic implant distributor", "animal hospital diagnostic imaging buyer"]
+{"items":["veterinary orthopedic implant distributor","animal hospital diagnostic imaging buyer"]}
 `;
+
+const STRING_ITEMS_SCHEMA: JsonSchemaSpec = {
+  name: 'string_items',
+  strict: true,
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['items'],
+    properties: {
+      items: { type: 'array', items: { type: 'string' } },
+    },
+  },
+};
 
 /** Plain profile object (camelCase), e.g. CompanyProfileService.getCurrent(). */
 export type DiscoveryProfile = {
@@ -141,30 +153,18 @@ function fallbackKeywords(profile: DiscoveryProfile): string[] {
   return dedupe(phrases, DISCOVERY_KEYWORD_POOL_SIZE);
 }
 
-function parseStringArray(text: string): string[] {
-  let raw = text.trim();
-  if (raw.startsWith('```')) {
-    raw = raw.replace('```json', '').replace(/```/g, '').trim();
-  }
-  const match = /\[[\s\S]*\]/.exec(raw);
-  if (match) raw = match[0];
-  const parsed = JSON.parse(raw) as unknown;
-  if (!Array.isArray(parsed)) throw new Error('LLM output is not an array');
-  return parsed
-    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-    .map((item) => item.trim());
-}
-
 async function chatJsonArray(system: string, user: string, temperature: number): Promise<string[]> {
-  const model = createChatModel({
-    thinking: false,
+  const parsed = await chatJsonSchema<{ items: string[] }>({
+    system,
+    user,
+    schema: STRING_ITEMS_SCHEMA,
     temperature,
     timeout: KEYWORD_LLM_TIMEOUT,
     maxTokens: 1200,
   });
-  const res = await model.invoke([new SystemMessage(system), new HumanMessage(user)]);
-  const content = typeof res.content === 'string' ? res.content : String(res.content ?? '');
-  return parseStringArray(content);
+  return (parsed.items || [])
+    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .map((item) => item.trim());
 }
 
 function mulberry32(seed: number): () => number {

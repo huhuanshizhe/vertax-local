@@ -253,7 +253,8 @@ async fn create_splash_window(app: &AppHandle) -> anyhow::Result<()> {
         .resizable(false)
         .decorations(false)
         .center()
-        .always_on_top(true)
+        // Allow switching to other apps during long first-boot waits.
+        .always_on_top(false)
         .visible(true)
         .build()?;
     Ok(())
@@ -282,7 +283,8 @@ async fn create_shutdown_window(app: &AppHandle) -> anyhow::Result<()> {
     .resizable(false)
     .decorations(false)
     .center()
-    .always_on_top(true)
+    // Allow switching to other apps while services shut down.
+    .always_on_top(false)
     .visible(true)
     .build()?;
     Ok(())

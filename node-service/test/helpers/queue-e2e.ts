@@ -210,7 +210,7 @@ export async function startQueueE2e(opts?: {
     VERTAX_APP_ROOT: resolveRepoRoot(),
     REDIS_URL: redisUrl,
     VERTAX_DISABLE_QUEUE: '0',
-    WORKER_CONCURRENCY: '4',
+    WORKER_CONCURRENCY: process.env.WORKER_CONCURRENCY || '16',
   };
   const { child: worker, ready: workerReady } = spawnWorker(workerEnv);
   const sqlitePath = await Promise.race([

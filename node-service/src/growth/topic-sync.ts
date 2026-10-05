@@ -1,9 +1,8 @@
 /**
  * Topic cluster sync from knowledge（对齐 Python growth/topic_sync.py）。
  */
-import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { desc, eq } from 'drizzle-orm';
-import { createChatModel, readLlmEnv } from '../agent/llm.js';
+import { chatJsonSchema, readLlmEnv, type JsonSchemaSpec } from '../agent/llm.js';
 import { nowIso, parseJson } from '../common/json.js';
 import { getDb, schema } from '../db/index.js';
 import {
@@ -16,38 +15,7 @@ import { normalizeTopicClusterContent } from './topic-cluster.js';
 
 export const TOPIC_CLUSTER_SYSTEM_PROMPT = `你是B2B出海 SEO/AEO/GEO 内容策略专家。基于企业认知与证据，生成可执行的 Topic Cluster JSON。
 
-输出严格 JSON，结构：
-{
-  "topicCluster": {
-    "name": "细分市场名称",
-    "customerUnderstanding": ["..."],
-    "buyerUnderstanding": ["..."],
-    "questionDirections": [{"persona":"", "role":"", "question":"", "stage":"TOFU|MOFU|BOFU", "intent":"informational|commercial|transactional|navigational"}],
-    "publishingDirections": [{"mode":"integrated|suggested", "canAutoPublish": false, "channel":"", "purpose":"", "contentTypes":[]}],
-    "clusters": [{
-      "pillar": "支柱名",
-      "intent": "informational|commercial|transactional|navigational",
-      "coreKeywords": [],
-      "longTailKeywords": [],
-      "aeoQuestions": [],
-      "commercialKeywords": [],
-      "negatives": [],
-      "requiredEvidenceIds": [],
-      "contentMap": [{
-        "type": "BuyingGuide|FAQ|Whitepaper|Comparison|CaseStudy|TechnicalDoc",
-        "title": "",
-        "briefGoal": "",
-        "funnel": "TOFU|MOFU|BOFU",
-        "intent": "informational|commercial|transactional",
-        "mustUseEvidenceIds": [],
-        "targetQuestion": "",
-        "targetRole": "必须从企业档案目标客户画像的 role 字段中选取"
-      }]
-    }]
-  },
-  "openQuestions": [],
-  "confidence": 0.8
-}
+严格按 schema 输出 JSON 对象，结构包含 topicCluster / openQuestions / confidence。
 
 规则：
 - 至少 2 个 cluster；每个 cluster 至少 3 个 contentMap
@@ -56,17 +24,142 @@ export const TOPIC_CLUSTER_SYSTEM_PROMPT = `你是B2B出海 SEO/AEO/GEO 内容�
 - 每个 ICP role 在全部 contentMap 中至少出现 1 次；优先让每个角色都拥有 TOFU/MOFU/BOFU 不同阶段的内容方向
 - 只输出 JSON。`;
 
-function parseJsonFromLlm(content: string): Record<string, unknown> {
-  let raw = content.trim();
-  if (raw.startsWith('```')) {
-    raw = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
-  }
-  const parsed = JSON.parse(raw) as unknown;
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('LLM output must be a JSON object');
-  }
-  return parsed as Record<string, unknown>;
-}
+const STRING_ARRAY = { type: 'array', items: { type: 'string' } } as const;
+const FUNNEL_ENUM = { type: 'string', enum: ['TOFU', 'MOFU', 'BOFU'] } as const;
+const INTENT_ENUM = {
+  type: 'string',
+  enum: ['informational', 'commercial', 'transactional', 'navigational'],
+} as const;
+const CONTENT_INTENT_ENUM = {
+  type: 'string',
+  enum: ['informational', 'commercial', 'transactional'],
+} as const;
+
+const TOPIC_CLUSTER_SCHEMA: JsonSchemaSpec = {
+  name: 'topic_cluster',
+  strict: true,
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['topicCluster', 'openQuestions', 'confidence'],
+    properties: {
+      topicCluster: {
+        type: 'object',
+        additionalProperties: false,
+        required: [
+          'name',
+          'customerUnderstanding',
+          'buyerUnderstanding',
+          'questionDirections',
+          'publishingDirections',
+          'clusters',
+        ],
+        properties: {
+          name: { type: 'string' },
+          customerUnderstanding: STRING_ARRAY,
+          buyerUnderstanding: STRING_ARRAY,
+          questionDirections: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['persona', 'role', 'question', 'stage', 'intent'],
+              properties: {
+                persona: { type: 'string' },
+                role: { type: 'string' },
+                question: { type: 'string' },
+                stage: FUNNEL_ENUM,
+                intent: INTENT_ENUM,
+              },
+            },
+          },
+          publishingDirections: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['mode', 'canAutoPublish', 'channel', 'purpose', 'contentTypes'],
+              properties: {
+                mode: { type: 'string', enum: ['integrated', 'suggested'] },
+                canAutoPublish: { type: 'boolean' },
+                channel: { type: 'string' },
+                purpose: { type: 'string' },
+                contentTypes: STRING_ARRAY,
+              },
+            },
+          },
+          clusters: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: [
+                'pillar',
+                'intent',
+                'coreKeywords',
+                'longTailKeywords',
+                'aeoQuestions',
+                'commercialKeywords',
+                'negatives',
+                'requiredEvidenceIds',
+                'contentMap',
+              ],
+              properties: {
+                pillar: { type: 'string' },
+                intent: INTENT_ENUM,
+                coreKeywords: STRING_ARRAY,
+                longTailKeywords: STRING_ARRAY,
+                aeoQuestions: STRING_ARRAY,
+                commercialKeywords: STRING_ARRAY,
+                negatives: STRING_ARRAY,
+                requiredEvidenceIds: STRING_ARRAY,
+                contentMap: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: [
+                      'type',
+                      'title',
+                      'briefGoal',
+                      'funnel',
+                      'intent',
+                      'mustUseEvidenceIds',
+                      'targetQuestion',
+                      'targetRole',
+                    ],
+                    properties: {
+                      type: {
+                        type: 'string',
+                        enum: [
+                          'BuyingGuide',
+                          'FAQ',
+                          'Whitepaper',
+                          'Comparison',
+                          'CaseStudy',
+                          'TechnicalDoc',
+                        ],
+                      },
+                      title: { type: 'string' },
+                      briefGoal: { type: 'string' },
+                      funnel: FUNNEL_ENUM,
+                      intent: CONTENT_INTENT_ENUM,
+                      mustUseEvidenceIds: STRING_ARRAY,
+                      targetQuestion: { type: 'string' },
+                      targetRole: { type: 'string' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      openQuestions: STRING_ARRAY,
+      confidence: { type: 'number' },
+    },
+  },
+};
 
 function loadCompanyProfile() {
   const profile = getDb()
@@ -155,20 +248,14 @@ export async function syncTopicClusterFromKnowledge(opts?: {
     '\n请生成完整 Topic Cluster JSON。';
 
   const env = readLlmEnv();
-  const model = createChatModel({
-    thinking: false,
+  const parsed = await chatJsonSchema<Record<string, unknown>>({
+    system: TOPIC_CLUSTER_SYSTEM_PROMPT,
+    user: userPrompt,
+    schema: TOPIC_CLUSTER_SCHEMA,
     temperature: 0.4,
     timeout: 300_000,
     maxTokens: 8192,
   });
-  const res = await model.invoke([
-    new SystemMessage(TOPIC_CLUSTER_SYSTEM_PROMPT),
-    new HumanMessage(userPrompt),
-  ]);
-  const contentText = typeof res.content === 'string' ? res.content : String(res.content ?? '');
-  if (!contentText.trim()) throw new Error('Topic cluster LLM 返回空内容');
-
-  const parsed = parseJsonFromLlm(contentText);
   let normalized = normalizeTopicClusterContent(parsed);
   normalized = bindTopicClusterBuyerRoles(normalized, buyerPersonas);
   const evidenceIdList = evidences.map((e) => e.id).filter(Boolean);

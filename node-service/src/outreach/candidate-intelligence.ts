@@ -1,7 +1,7 @@
-import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { Logger } from '@nestjs/common';
-import { createChatModel } from '../agent/llm.js';
+import { chatJsonSchema, type JsonSchemaSpec } from '../agent/llm.js';
 import { parseJson } from '../common/json.js';
+import { isProviderQuotaOrBillingError, logSearchProviderFailure } from '../common/provider-errors.js';
 import { buildCandidateIdentity } from '../radar/candidate-identity.js';
 import type { schema } from '../db/index.js';
 
@@ -10,6 +10,127 @@ const logger = new Logger('CandidateIntelligence');
 const OPPORTUNITY_SEARCH_TIMEOUT_MS = 45_000;
 const OPPORTUNITY_EXTRACTION_TIMEOUT_MS = 120_000;
 const INTELLIGENCE_EXTRACTION_TIMEOUT_MS = 180_000;
+
+const OPPORTUNITY_ITEM_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: [
+    'title',
+    'description',
+    'deadline',
+    'estimatedValue',
+    'country',
+    'sourceUrl',
+    'source',
+    'sourceScore',
+  ],
+  properties: {
+    title: { type: 'string' },
+    description: { type: 'string' },
+    deadline: { type: 'string' },
+    estimatedValue: { type: 'string' },
+    country: { type: 'string' },
+    sourceUrl: { type: 'string' },
+    source: { type: 'string' },
+    sourceScore: { type: 'integer' },
+  },
+} as const;
+
+const OPPORTUNITIES_SCHEMA: JsonSchemaSpec = {
+  name: 'opportunity_extract',
+  strict: true,
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['opportunities'],
+    properties: {
+      opportunities: { type: 'array', items: OPPORTUNITY_ITEM_SCHEMA },
+    },
+  },
+};
+
+const SIGNAL_DETAIL_ITEM = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['summary', 'sourceUrl'],
+  properties: {
+    summary: { type: 'string' },
+    sourceUrl: { type: 'string' },
+  },
+} as const;
+
+const SIGNAL_COMPETITOR_ITEM = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['name', 'note'],
+  properties: {
+    name: { type: 'string' },
+    note: { type: 'string' },
+  },
+} as const;
+
+const FUNDING_SIGNAL_SCHEMA: JsonSchemaSpec = {
+  name: 'intel_funding',
+  strict: true,
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['funding'],
+    properties: {
+      funding: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['summary', 'details'],
+        properties: {
+          summary: { type: 'string' },
+          details: { type: 'array', items: SIGNAL_DETAIL_ITEM },
+        },
+      },
+    },
+  },
+};
+
+const NEWS_SIGNAL_SCHEMA: JsonSchemaSpec = {
+  name: 'intel_news',
+  strict: true,
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['news'],
+    properties: {
+      news: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['summary', 'highlights'],
+        properties: {
+          summary: { type: 'string' },
+          highlights: { type: 'array', items: SIGNAL_DETAIL_ITEM },
+        },
+      },
+    },
+  },
+};
+
+const COMPETITORS_SIGNAL_SCHEMA: JsonSchemaSpec = {
+  name: 'intel_competitors',
+  strict: true,
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['competitors'],
+    properties: {
+      competitors: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['summary', 'competitors'],
+        properties: {
+          summary: { type: 'string' },
+          competitors: { type: 'array', items: SIGNAL_COMPETITOR_ITEM },
+        },
+      },
+    },
+  },
+};
 
 type CandidateRow = typeof schema.pyRadarCandidates.$inferSelect;
 
@@ -66,26 +187,6 @@ function compactSentence(value: string | null | undefined, maxLength = 160): str
   const compact = text.replace(/\s+/g, ' ');
   if (compact.length <= maxLength) return compact;
   return `${compact.slice(0, maxLength - 1).replace(/\s+$/, '')}…`;
-}
-
-function extractJsonObject(raw: string): Record<string, unknown> {
-  let text = raw.trim();
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(text);
-  if (fenced) text = fenced[1]!.trim();
-  const match = /\{[\s\S]*\}/.exec(text);
-  if (match) text = match[0];
-  const parsed = JSON.parse(text) as unknown;
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('LLM output is not a JSON object');
-  }
-  return parsed as Record<string, unknown>;
-}
-
-function extractJsonArrayObject(raw: string, key: string): Array<Record<string, unknown>> {
-  const parsed = extractJsonObject(raw);
-  const items = parsed[key];
-  if (!Array.isArray(items)) return [];
-  return items.filter((item): item is Record<string, unknown> => item != null && typeof item === 'object');
 }
 
 export function resolveOpportunitySearchNameForCandidate(candidate: CandidateRow): string {
@@ -216,25 +317,33 @@ async function searchTavilyResults(
 ): Promise<Array<Record<string, unknown>>> {
   const apiKey = (process.env.TAVILY_API_KEY || '').trim();
   if (!apiKey) return [];
-  const payload = await requestJson('https://api.tavily.com/search', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: { query, max_results: 10, search_depth: 'advanced' },
-    timeoutMs,
-  });
-  const results = payload.results;
-  if (!Array.isArray(results)) return [];
-  return results
-    .filter((item): item is Record<string, unknown> => item != null && typeof item === 'object')
-    .map((item) => ({
-      title: item.title,
-      sourceUrl: item.url,
-      description: item.content,
-      source: 'Tavily',
-    }));
+  try {
+    const payload = await requestJson('https://api.tavily.com/search', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: { query, max_results: 10, search_depth: 'advanced' },
+      timeoutMs,
+    });
+    const results = payload.results;
+    if (!Array.isArray(results)) return [];
+    return results
+      .filter((item): item is Record<string, unknown> => item != null && typeof item === 'object')
+      .map((item) => ({
+        title: item.title,
+        sourceUrl: item.url,
+        description: item.content,
+        source: 'Tavily',
+      }));
+  } catch (exc) {
+    if (isProviderQuotaOrBillingError(exc)) {
+      logSearchProviderFailure(logger, 'opportunity tavily search', exc);
+      return [];
+    }
+    throw exc;
+  }
 }
 
 async function extractOpportunitiesWithLlm(
@@ -250,40 +359,19 @@ async function extractOpportunitiesWithLlm(
     source: item.source,
   }));
 
-  const model = createChatModel({
-    thinking: false,
+  const parsed = await chatJsonSchema<{ opportunities: Array<Record<string, unknown>> }>({
+    system:
+      '你是 B2B 商机分析师。请从检索结果中提取与目标公司可能相关的采购/招标/项目机会。' +
+      '只输出符合 schema 的 JSON 对象。若没有可靠商机，返回 opportunities 空数组。',
+    user: JSON.stringify({ query, results: snippets }),
+    schema: OPPORTUNITIES_SCHEMA,
     temperature: 0.1,
     timeout: OPPORTUNITY_EXTRACTION_TIMEOUT_MS,
     maxTokens: 3000,
   });
-  const res = await model.invoke([
-    new SystemMessage(
-      '你是 B2B 商机分析师。请从检索结果中提取与目标公司可能相关的采购/招标/项目机会。' +
-        '只输出 JSON 对象，不要输出额外文字。若没有可靠商机，返回 opportunities 空数组。',
-    ),
-    new HumanMessage(
-      JSON.stringify({
-        query,
-        results: snippets,
-        requiredShape: {
-          opportunities: [
-            {
-              title: '',
-              description: '',
-              deadline: '',
-              estimatedValue: '',
-              country: '',
-              sourceUrl: '',
-              source: 'TED|Exa|Tavily|multi',
-              sourceScore: 0,
-            },
-          ],
-        },
-      }),
-    ),
-  ]);
-  const content = typeof res.content === 'string' ? res.content : String(res.content ?? '');
-  const items = extractJsonArrayObject(content, 'opportunities');
+  const items = (parsed.opportunities || []).filter(
+    (item): item is Record<string, unknown> => item != null && typeof item === 'object',
+  );
   const opportunities: OpportunityItem[] = [];
   for (const item of items) {
     const title = String(item.title || '').trim();
@@ -354,10 +442,10 @@ async function searchOpportunitiesByName(
     const tavilyResults = await searchTavilyResults(queries.Tavily!, OPPORTUNITY_SEARCH_TIMEOUT_MS);
     opportunitiesCollected.push(...(await extractOpportunitiesWithLlm(tavilyResults, queries.Tavily!)));
   } catch (exc) {
-    logger.warn(
-      `opportunity Tavily search failed for ${logSubject}: ${exc instanceof Error ? exc.message : String(exc)}`,
-    );
-    sourceErrors[`Tavily:${queries.Tavily}`] = exc instanceof Error ? exc.message : String(exc);
+    logSearchProviderFailure(logger, `opportunity Tavily search failed for ${logSubject}`, exc);
+    if (!isProviderQuotaOrBillingError(exc)) {
+      sourceErrors[`Tavily:${queries.Tavily}`] = exc instanceof Error ? exc.message : String(exc);
+    }
   }
 
   return {
@@ -393,7 +481,7 @@ async function searchCompanyIntelligenceSignal(opts: {
   industry: string | null;
   label: string;
   queryTerms: string;
-  requiredShape: Record<string, unknown>;
+  schema: JsonSchemaSpec;
   resultKey: string;
   fallbackValue: IntelligenceSignal;
   systemPrompt: string;
@@ -414,7 +502,10 @@ async function searchCompanyIntelligenceSignal(opts: {
   try {
     results.push(...(await searchTavilyResults(query, OPPORTUNITY_SEARCH_TIMEOUT_MS)));
   } catch (exc) {
-    sourceErrors[`${opts.label}:tavily`] = exc instanceof Error ? exc.message : String(exc);
+    logSearchProviderFailure(logger, `${opts.label}:tavily`, exc);
+    if (!isProviderQuotaOrBillingError(exc)) {
+      sourceErrors[`${opts.label}:tavily`] = exc instanceof Error ? exc.message : String(exc);
+    }
   }
 
   if (!results.length) {
@@ -431,24 +522,17 @@ async function searchCompanyIntelligenceSignal(opts: {
   }));
 
   try {
-    const model = createChatModel({
-      thinking: false,
+    const parsed = await chatJsonSchema<Record<string, unknown>>({
+      system: opts.systemPrompt,
+      user: JSON.stringify({
+        company: { name: opts.companyName, industry: opts.industry, country: opts.country },
+        results: snippets,
+      }),
+      schema: opts.schema,
       temperature: 0.1,
       timeout: INTELLIGENCE_EXTRACTION_TIMEOUT_MS,
       maxTokens: 2500,
     });
-    const res = await model.invoke([
-      new SystemMessage(opts.systemPrompt),
-      new HumanMessage(
-        JSON.stringify({
-          company: { name: opts.companyName, industry: opts.industry, country: opts.country },
-          results: snippets,
-          requiredShape: opts.requiredShape,
-        }),
-      ),
-    ]);
-    const content = typeof res.content === 'string' ? res.content : String(res.content ?? '');
-    const parsed = extractJsonObject(content);
     const value = parsed[opts.resultKey];
     if (value && typeof value === 'object' && !Array.isArray(value)) {
       return [value as IntelligenceSignal, sourceErrors];
@@ -470,7 +554,7 @@ async function runIntelligenceSignalSearches(opts: {
     string,
     {
       queryTerms: string;
-      requiredShape: Record<string, unknown>;
+      schema: JsonSchemaSpec;
       resultKey: string;
       fallbackValue: IntelligenceSignal;
       systemPrompt: string;
@@ -478,26 +562,27 @@ async function runIntelligenceSignalSearches(opts: {
   > = {
     funding: {
       queryTerms: 'funding investment raised merger acquisition earnings dividend revenue financial results 2024 2025',
-      requiredShape: { funding: { summary: '', details: [] } },
+      schema: FUNDING_SIGNAL_SCHEMA,
       resultKey: 'funding',
       fallbackValue: { summary: '数据待补充', details: [] },
       systemPrompt:
-        '你是 B2B 情报分析师。请从搜索结果中提取融资/财务动态信息。严格输出 JSON 对象，不要编造缺失信息。',
+        '你是 B2B 情报分析师。请从搜索结果中提取融资/财务动态信息。严格按 schema 输出 JSON，不要编造缺失信息。',
     },
     news: {
       queryTerms: 'latest news updates announcements partnership expansion 2024 2025',
-      requiredShape: { news: { summary: '', highlights: [] } },
+      schema: NEWS_SIGNAL_SCHEMA,
       resultKey: 'news',
       fallbackValue: { summary: '数据待补充', highlights: [] },
-      systemPrompt: '你是 B2B 情报分析师。请从搜索结果中提取最新新闻动态。严格输出 JSON 对象，不要编造缺失信息。',
+      systemPrompt:
+        '你是 B2B 情报分析师。请从搜索结果中提取最新新闻动态。严格按 schema 输出 JSON，不要编造缺失信息。',
     },
     competitors: {
       queryTerms: 'competitors market share comparison rivals industry landscape 2024 2025',
-      requiredShape: { competitors: { summary: '', competitors: [] } },
+      schema: COMPETITORS_SIGNAL_SCHEMA,
       resultKey: 'competitors',
       fallbackValue: { summary: '数据待补充', competitors: [] },
       systemPrompt:
-        '你是 B2B 情报分析师。请从搜索结果中提取竞品/市场竞争态势信息。严格输出 JSON 对象，不要编造缺失信息。',
+        '你是 B2B 情报分析师。请从搜索结果中提取竞品/市场竞争态势信息。严格按 schema 输出 JSON，不要编造缺失信息。',
     },
   };
 
@@ -518,7 +603,7 @@ async function runIntelligenceSignalSearches(opts: {
           industry: opts.industry,
           label,
           queryTerms: spec.queryTerms,
-          requiredShape: spec.requiredShape,
+          schema: spec.schema,
           resultKey: spec.resultKey,
           fallbackValue: spec.fallbackValue,
           systemPrompt: spec.systemPrompt,

@@ -1,10 +1,9 @@
-import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { HttpStatus, Logger } from '@nestjs/common';
-import { createChatModel, readLlmEnv } from '../agent/llm.js';
+import { chatJsonSchema, readLlmEnv, type JsonSchemaSpec } from '../agent/llm.js';
 import { parseJson } from '../common/json.js';
 import { resolveOwnerUserId } from '../common/owner.js';
 import type { schema } from '../db/index.js';
-import { coerceStringList, extractJsonObject } from './outreach-json.js';
+import { coerceStringList } from './outreach-json.js';
 import { OutreachBusinessError } from './outreach.errors.js';
 import {
   beginJobState,
@@ -15,6 +14,163 @@ import * as repo from './outreach.repository.js';
 
 const logger = new Logger('OutreachDossier');
 const DOSSIER_GENERATION_TIMEOUT_MS = 240_000;
+
+const STRING_ARRAY = { type: 'array', items: { type: 'string' } } as const;
+
+const DOSSIER_SCHEMA: JsonSchemaSpec = {
+  name: 'prospect_dossier',
+  strict: true,
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['dossier'],
+    properties: {
+      dossier: {
+        type: 'object',
+        additionalProperties: false,
+        required: [
+          'companyOverview',
+          'decisionMakerAnalysis',
+          'businessOpportunities',
+          'intelligenceSummary',
+          'matchAnalysis',
+          'riskAlerts',
+          'recommendedApproach',
+        ],
+        properties: {
+          companyOverview: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['summary', 'keyFacts', 'dataGaps'],
+            properties: {
+              summary: { type: 'string' },
+              keyFacts: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['label', 'value', 'source'],
+                  properties: {
+                    label: { type: 'string' },
+                    value: { type: 'string' },
+                    source: { type: 'string' },
+                  },
+                },
+              },
+              dataGaps: STRING_ARRAY,
+            },
+          },
+          decisionMakerAnalysis: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['contacts', 'orgStructureInsight', 'dataGaps'],
+            properties: {
+              contacts: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['name', 'role', 'seniority', 'influence', 'approachAngle', 'source'],
+                  properties: {
+                    name: { type: 'string' },
+                    role: { type: 'string' },
+                    seniority: { type: 'string' },
+                    influence: { type: 'string' },
+                    approachAngle: { type: 'string' },
+                    source: { type: 'string' },
+                  },
+                },
+              },
+              orgStructureInsight: { type: 'string' },
+              dataGaps: STRING_ARRAY,
+            },
+          },
+          businessOpportunities: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['opportunities', 'dataGaps'],
+            properties: {
+              opportunities: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['title', 'stage', 'value', 'deadline', 'relevance', 'source'],
+                  properties: {
+                    title: { type: 'string' },
+                    stage: { type: 'string' },
+                    value: { type: 'string' },
+                    deadline: { type: 'string' },
+                    relevance: { type: 'string' },
+                    source: { type: 'string' },
+                  },
+                },
+              },
+              dataGaps: STRING_ARRAY,
+            },
+          },
+          intelligenceSummary: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['funding', 'news', 'competitors', 'dataGaps'],
+            properties: {
+              funding: { type: 'string' },
+              news: { type: 'string' },
+              competitors: { type: 'string' },
+              dataGaps: STRING_ARRAY,
+            },
+          },
+          matchAnalysis: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['overallScore', 'matchReasons', 'relevanceInsights', 'dataGaps'],
+            properties: {
+              overallScore: { type: 'number' },
+              matchReasons: STRING_ARRAY,
+              relevanceInsights: STRING_ARRAY,
+              dataGaps: STRING_ARRAY,
+            },
+          },
+          riskAlerts: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['risk', 'severity', 'basis'],
+              properties: {
+                risk: { type: 'string' },
+                severity: { type: 'string', enum: ['high', 'medium', 'low'] },
+                basis: { type: 'string' },
+              },
+            },
+          },
+          recommendedApproach: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['nextSteps', 'talkingPoints', 'avoidTopics'],
+            properties: {
+              nextSteps: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['action', 'priority', 'rationale'],
+                  properties: {
+                    action: { type: 'string' },
+                    priority: { type: 'string', enum: ['high', 'medium', 'low'] },
+                    rationale: { type: 'string' },
+                  },
+                },
+              },
+              talkingPoints: STRING_ARRAY,
+              avoidTopics: STRING_ARRAY,
+            },
+          },
+        },
+      },
+    },
+  },
+};
 
 type CompanyRow = typeof schema.prospectCompany.$inferSelect;
 type ContactRow = typeof schema.prospectContact.$inferSelect;
@@ -387,91 +543,46 @@ function buildDossierPrompt(opts: {
   opportunitySourceErrors: Record<string, unknown>;
   intelligence: Record<string, unknown>;
   contactContext: Record<string, unknown>;
-}): [SystemMessage, HumanMessage] {
-  const system = new SystemMessage(
+}): { system: string; user: string } {
+  const system =
     '你是 B2B 客户背调分析师。请只基于提供的数据生成结构化背调简报。' +
-      '不能编造事实；若信息缺失，必须在对应 dataGaps 中显式标明。' +
-      '输出必须是 JSON 对象。',
-  );
-  const user = new HumanMessage(
-    JSON.stringify({
-      task: 'generate_prospect_dossier',
-      requiredShape: {
-        dossier: {
-          companyOverview: {
-            summary: '',
-            keyFacts: [{ label: '', value: '', source: '' }],
-            dataGaps: [],
-          },
-          decisionMakerAnalysis: {
-            contacts: [
-              {
-                name: '',
-                role: '',
-                seniority: '',
-                influence: '',
-                approachAngle: '',
-                source: '',
-              },
-            ],
-            orgStructureInsight: '',
-            dataGaps: [],
-          },
-          businessOpportunities: {
-            opportunities: [
-              { title: '', stage: '', value: '', deadline: '', relevance: '', source: '' },
-            ],
-            dataGaps: [],
-          },
-          intelligenceSummary: { funding: '', news: '', competitors: '', dataGaps: [] },
-          matchAnalysis: {
-            overallScore: 0,
-            matchReasons: [],
-            relevanceInsights: [],
-            dataGaps: [],
-          },
-          riskAlerts: [{ risk: '', severity: 'high|medium|low', basis: '' }],
-          recommendedApproach: {
-            nextSteps: [{ action: '', priority: 'high|medium|low', rationale: '' }],
-            talkingPoints: [],
-            avoidTopics: [],
-          },
-        },
-      },
-      company: {
-        name: opts.company.name,
-        website: opts.company.website,
-        country: opts.company.country,
-        city: opts.company.city,
-        industry: opts.company.industry,
-        description: opts.company.description,
-        tier: opts.company.tier,
-        status: opts.company.status,
-        matchReasons: parseJson(opts.company.matchReasons, null),
-        approachAngle: opts.company.approachAngle,
-      },
-      contactContext: {
-        generatedBefore: opts.contactContext.generatedBefore,
-        contactCount: opts.contactContext.contactCount,
-        dataGap: opts.contactContext.contactDataGap,
-      },
-      contacts: opts.contacts.map((contact) => ({
-        name: contact.name,
-        role: contact.role,
-        department: contact.department,
-        seniority: contact.seniority,
-        email: contact.email,
-        phone: contact.phone,
-        linkedInUrl: contact.linkedInUrl,
-        source: contact.sourceUrl,
-      })),
-      opportunities: opts.opportunities,
-      opportunitySourceErrors: opts.opportunitySourceErrors,
-      candidateSignals: opts.candidateContext,
-      intelligence: opts.intelligence,
-    }),
-  );
-  return [system, user];
+    '不能编造事实；若信息缺失，必须在对应 dataGaps 中显式标明。' +
+    '严格按 schema 输出 JSON 对象（根字段 dossier）。';
+  const user = JSON.stringify({
+    task: 'generate_prospect_dossier',
+    company: {
+      name: opts.company.name,
+      website: opts.company.website,
+      country: opts.company.country,
+      city: opts.company.city,
+      industry: opts.company.industry,
+      description: opts.company.description,
+      tier: opts.company.tier,
+      status: opts.company.status,
+      matchReasons: parseJson(opts.company.matchReasons, null),
+      approachAngle: opts.company.approachAngle,
+    },
+    contactContext: {
+      generatedBefore: opts.contactContext.generatedBefore,
+      contactCount: opts.contactContext.contactCount,
+      dataGap: opts.contactContext.contactDataGap,
+    },
+    contacts: opts.contacts.map((contact) => ({
+      name: contact.name,
+      role: contact.role,
+      department: contact.department,
+      seniority: contact.seniority,
+      email: contact.email,
+      phone: contact.phone,
+      linkedInUrl: contact.linkedInUrl,
+      source: contact.sourceUrl,
+    })),
+    opportunities: opts.opportunities,
+    opportunitySourceErrors: opts.opportunitySourceErrors,
+    candidateSignals: opts.candidateContext,
+    intelligence: opts.intelligence,
+  });
+  return { system, user };
 }
 
 async function runProspectDossierJob(opts: {
@@ -499,25 +610,23 @@ async function runProspectDossierJob(opts: {
     candidateContext.activityScore = candidateInputs.activityScore;
   }
 
-  const model = createChatModel({
-    thinking: false,
+  const prompt = buildDossierPrompt({
+    company,
+    contacts,
+    candidateContext,
+    opportunities,
+    opportunitySourceErrors,
+    intelligence,
+    contactContext,
+  });
+  let content = await chatJsonSchema<Record<string, unknown>>({
+    system: prompt.system,
+    user: prompt.user,
+    schema: DOSSIER_SCHEMA,
     temperature: 0.2,
     timeout: DOSSIER_GENERATION_TIMEOUT_MS,
     maxTokens: 4000,
   });
-  const res = await model.invoke(
-    buildDossierPrompt({
-      company,
-      contacts,
-      candidateContext,
-      opportunities,
-      opportunitySourceErrors,
-      intelligence,
-      contactContext,
-    }),
-  );
-  const raw = typeof res.content === 'string' ? res.content : String(res.content ?? '');
-  let content = extractJsonObject(raw);
   content = normalizeDossierContent(content, {
     contactContext,
     opportunities,

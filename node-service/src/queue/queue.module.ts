@@ -50,6 +50,9 @@ export class QueueModule {
         }),
         BullModule.registerQueue({
           name: DEFAULT_QUEUE_NAME,
+          defaultJobOptions: {
+            attempts: 1,
+          },
         }),
       ],
       providers: [JobsService],

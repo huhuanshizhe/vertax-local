@@ -171,7 +171,7 @@ export function KnowledgeGroupItemsDialog({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button className="text-xs" onClick={onClose} style={{ color: "#718096" }}>
+            <button type="button" aria-label="关闭" className="text-xs" onClick={onClose} style={{ color: "#718096" }}>
               <X size={16} />
             </button>
           </div>

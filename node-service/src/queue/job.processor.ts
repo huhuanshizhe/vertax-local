@@ -7,8 +7,16 @@ import { DEFAULT_QUEUE_NAME, JOB_NAMES } from './queue.constants.js';
  * Single WorkerHost for queue `default`. Dispatches by job name.
  * Heavy handlers live in domain modules; registered via JobHandlers registry.
  */
+const LOCK_DURATION_MS = Number(process.env.WORKER_LOCK_DURATION_MS || 600_000); // 10m
+const LOCK_RENEW_MS = Number(process.env.WORKER_LOCK_RENEW_MS || Math.floor(LOCK_DURATION_MS / 2));
+
 @Processor(DEFAULT_QUEUE_NAME, {
   concurrency: Number(process.env.WORKER_CONCURRENCY || 16),
+  // Long enrich/discovery/LLM jobs exceed BullMQ's 30s default lock TTL.
+  lockDuration: LOCK_DURATION_MS,
+  lockRenewTime: LOCK_RENEW_MS,
+  stalledInterval: LOCK_DURATION_MS,
+  maxStalledCount: 2,
 })
 export class JobProcessor extends WorkerHost {
   private readonly logger = new Logger(JobProcessor.name);

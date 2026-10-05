@@ -11,6 +11,13 @@ import {
   waitUntil,
   type QueueE2eContext,
 } from './helpers/queue-e2e.js';
+import {
+  dossierHasContent,
+  evidenceItemOk,
+  packHasContent,
+  topicClusterHasContent,
+  waitJobOk,
+} from './helpers/job-wait.js';
 import { resolveRepoRoot } from './helpers/temp-db.js';
 
 const FIXTURE_DIR = join(resolveRepoRoot(), 'node-service/test/fixtures/kb');
@@ -124,14 +131,25 @@ describe('business pipeline e2e (queue + worker)', () => {
           .send({ document_id: o.id })
           .expect((res) => expect([200, 201]).toContain(res.status));
       }
-      await waitUntil(
+      const evidenceList = await waitJobOk(
         async () => {
-          const list = await request(server).get('/api/kb/evidence/list').query({ page_size: 5 });
-          const items = list.body.items || list.body || [];
-          return list.status === 200 && Array.isArray(items) && items.length > 0;
+          const list = await request(server).get('/api/kb/evidence/list').query({ page_size: 20 });
+          const items = (list.body.items || list.body || []) as Record<string, unknown>[];
+          return { status: list.status === 200 && items.length > 0 ? 'completed' : 'pending', items };
         },
-        { timeoutMs: 120_000, intervalMs: 2_000, label: 'evidence list non-empty' },
+        {
+          label: 'evidence list non-empty',
+          timeoutMs: 180_000,
+          intervalMs: 2_000,
+          ok: ['completed'],
+          assertOk: (r) => {
+            const items = (r.items as Record<string, unknown>[]) || [];
+            return items.length > 0 && items.some(evidenceItemOk);
+          },
+        },
       );
+      const evidenceItems = (evidenceList.items as Record<string, unknown>[]) || [];
+      expect(evidenceItems.some(evidenceItemOk)).toBe(true);
 
       const list = await request(server).get('/api/kb/documents').expect(200);
       const rows = Array.isArray(list.body) ? list.body : list.body.items || [];
@@ -141,6 +159,21 @@ describe('business pipeline e2e (queue + worker)', () => {
       const chunks = await request(server).get('/api/kb/documents/chunks').query({ id: firstReady }).expect(200);
       expect(Array.isArray(chunks.body) ? chunks.body.length : 0).toBeGreaterThan(0);
       await request(server).get('/api/kb/documents/summary').query({ id: firstReady }).expect(200);
+
+      // 首篇 ready 文档的 evidenceStatus 应进入 ready（已触发 extract）
+      await waitJobOk(
+        async () => {
+          const d = await request(server).get('/api/kb/documents/detail').query({ id: firstReady });
+          const st = String(d.body.evidence_status || d.body.evidenceStatus || '');
+          return { status: st, error: d.body.evidence_error || d.body.evidenceError || null };
+        },
+        {
+          label: `doc ${firstReady} evidenceStatus ready`,
+          timeoutMs: 180_000,
+          ok: ['ready'],
+          bad: ['failed'],
+        },
+      );
     }, 900_000);
 
     it('证据库 list/filter/patch/delete', async () => {
@@ -246,16 +279,31 @@ describe('business pipeline e2e (queue + worker)', () => {
 
       await request(server).post('/api/growth/topics/sync-from-knowledge').send({ force: true }).expect(201);
 
-      await waitUntil(
+      // isSyncing 仅在 API 进程内存；worker 完成后不会清 API 侧 flag，故只看 lastSyncedAt / 内容
+      const topics = await waitJobOk(
         async () => {
           const t = await request(server).get('/api/growth/topics');
-          if (t.status !== 200) return false;
           const last = t.body.content?.lastSyncedAt;
-          return Boolean(last) && last !== beforeSync;
+          const err = t.body.syncStatus?.error || t.body.error || null;
+          const synced = Boolean(last) && last !== beforeSync;
+          return {
+            status: err ? 'failed' : synced ? 'completed' : 'pending',
+            error: err,
+            content: t.body.content,
+            lastSyncedAt: last,
+          };
         },
-        { timeoutMs: 120_000, intervalMs: 1_500, label: 'growth topics synced' },
+        {
+          label: 'growth topics synced',
+          timeoutMs: 300_000,
+          intervalMs: 1_500,
+          ok: ['completed'],
+          bad: ['failed'],
+          assertOk: (r) => topicClusterHasContent(r.content),
+        },
       );
-    }, 180_000);
+      expect(topicClusterHasContent(topics.content)).toBe(true);
+    }, 360_000);
 
     it('plans generate/patch/delete', async () => {
       const gen = await request(server).post('/api/growth/plans/generate').send({}).expect(201);
@@ -304,17 +352,53 @@ describe('business pipeline e2e (queue + worker)', () => {
 
       const run = await request(server).post('/api/radar/workspace/discovery/run').send({}).expect(201);
       expect(run.body.taskId || run.body.run).toBeTruthy();
+      const discoveryRunId = String(run.body.run?.id || '');
 
-      await waitUntil(
+      const discovery = await waitJobOk(
         async () => {
           const ws = await request(server).get('/api/radar/workspace');
-          if (ws.status !== 200) return false;
-          const runs = ws.body.recentDiscoveryRuns || [];
-          return runs.some((r: { status: string }) => r.status === 'completed');
+          const runs = (ws.body.recentDiscoveryRuns || []) as Array<{
+            id?: string;
+            status?: string;
+            error?: string;
+            stats?: Record<string, unknown>;
+          }>;
+          const latest =
+            (discoveryRunId && runs.find((r) => String(r.id) === discoveryRunId)) || runs[0];
+          const st = String(latest?.status || '');
+          return {
+            status: st,
+            error: latest?.error || null,
+            stats: latest?.stats || {},
+            runs,
+          };
         },
-        { timeoutMs: 60_000, intervalMs: 1_000, label: 'discovery run completed' },
+        {
+          label: 'discovery run completed',
+          timeoutMs: 180_000,
+          intervalMs: 1_500,
+          ok: ['completed'],
+          bad: ['failed'],
+          assertOk: (r) => {
+            const stats = (r.stats || {}) as Record<string, unknown>;
+            return (
+              typeof stats.inserted === 'number' ||
+              typeof stats.extractedCandidates === 'number' ||
+              typeof stats.duplicates === 'number'
+            );
+          },
+        },
       );
-    }, 120_000);
+      const dStats = (discovery.stats || {}) as Record<string, unknown>;
+      expect(
+        typeof dStats.inserted === 'number' ||
+          typeof dStats.extractedCandidates === 'number' ||
+          typeof dStats.duplicates === 'number',
+      ).toBe(true);
+
+      const candidates = await request(server).get('/api/radar/candidates').query({ limit: 50 }).expect(200);
+      expect(Array.isArray(candidates.body.candidates)).toBe(true);
+    }, 240_000);
 
     it('候选池 list/detail/review/tier/enrich', async () => {
       const now = nowIso();
@@ -326,6 +410,7 @@ describe('business pipeline e2e (queue + worker)', () => {
           candidateHash: `hash-${state.candidateId}`,
           companyName: 'Pipeline Candidate Co',
           normalizedName: 'pipeline candidate co',
+          website: 'https://example.com',
           status: 'pending_review',
           tier: 'B',
           confidence: 0.6,
@@ -360,12 +445,35 @@ describe('business pipeline e2e (queue + worker)', () => {
       expect(reviewed.body.status).toBe('candidate');
 
       await request(server).post(`/api/radar/candidates/${state.candidateId}/enrich`).expect(201);
-      await waitUntil(
+      await waitJobOk(
         async () => {
           const st = await request(server).get(`/api/radar/candidates/${state.candidateId}/enrich-status`);
-          return st.status === 200 && st.body.isRunning === false;
+          const detail = await request(server).get(`/api/radar/candidates/${state.candidateId}`);
+          const enrichmentStatus = String(detail.body.enrichmentStatus || detail.body.enrichment_status || '');
+          return {
+            status: enrichmentStatus || (st.body.isRunning ? 'running' : 'pending'),
+            error: st.body.error || detail.body.enrichmentError || null,
+            isRunning: Boolean(st.body.isRunning),
+            detail: detail.body,
+          };
         },
-        { timeoutMs: 60_000, intervalMs: 1_000, label: 'candidate enrich done' },
+        {
+          label: 'candidate enrich done',
+          timeoutMs: 180_000,
+          intervalMs: 1_500,
+          ok: ['completed'],
+          bad: ['failed'],
+          isDone: (r) => !r.isRunning && ['completed', 'failed'].includes(String(r.status)),
+          assertOk: (r) => {
+            const d = (r.detail || {}) as Record<string, unknown>;
+            const raw = d.rawPayload || d.raw_payload;
+            const hasIntel =
+              Boolean(d.lastEnrichedAt || d.last_enriched_at) ||
+              (raw && typeof raw === 'object' && Object.keys(raw as object).length > 0) ||
+              String(r.status) === 'completed';
+            return hasIntel;
+          },
+        },
       );
 
       // exclude another seeded candidate
@@ -428,57 +536,128 @@ describe('business pipeline e2e (queue + worker)', () => {
         .post(`/api/outreach/prospect-companies/${state.prospectCompanyId}/enrich`)
         .send({ overwriteExisting: false })
         .expect(201);
-      await waitUntil(
+      await waitJobOk(
         async () => {
           const st = await request(server).get(
             `/api/outreach/prospect-companies/${state.prospectCompanyId}/enrich-status`,
           );
-          return st.status === 200 && (st.body.isRunning === false || st.body.status === 'completed');
+          const company = await request(server).get(
+            `/api/outreach/prospect-companies/${state.prospectCompanyId}`,
+          );
+          const running = Boolean(st.body.isRunning || st.body.isQueued);
+          const err = st.body.error || null;
+          const enrichmentStatus = String(
+            company.body.enrichmentStatus || company.body.enrichment_status || '',
+          );
+          return {
+            status: err ? 'failed' : running ? 'running' : enrichmentStatus || 'completed',
+            error: err,
+            isRunning: running,
+            personCount: Number(company.body.contactCount || company.body.personCount || 0),
+          };
         },
-        { timeoutMs: 60_000, intervalMs: 1_000, label: 'outreach contact search done' },
+        {
+          label: 'outreach contact search done',
+          timeoutMs: 180_000,
+          ok: ['completed'],
+          bad: ['failed'],
+          isDone: (r) => !r.isRunning && ['completed', 'failed'].includes(String(r.status)),
+        },
       );
+
+      const contactsAfter = await request(server)
+        .get(`/api/outreach/prospect-companies/${state.prospectCompanyId}`)
+        .expect(200);
+      // 联系人可为空，但手动添加的应仍在；status 已在 waitJobOk 校验 completed
+      expect(contactsAfter.body.id || contactsAfter.body.name).toBeTruthy();
 
       // re-search
       await request(server)
         .post(`/api/outreach/prospect-companies/${state.prospectCompanyId}/enrich`)
         .send({ overwriteExisting: true })
         .expect(201);
-      await waitUntil(
+      await waitJobOk(
         async () => {
           const st = await request(server).get(
             `/api/outreach/prospect-companies/${state.prospectCompanyId}/enrich-status`,
           );
-          return st.status === 200 && (st.body.isRunning === false || st.body.status === 'completed');
+          const running = Boolean(st.body.isRunning || st.body.isQueued);
+          const err = st.body.error || null;
+          return {
+            status: err ? 'failed' : running ? 'running' : 'completed',
+            error: err,
+            isRunning: running,
+          };
         },
-        { timeoutMs: 60_000, intervalMs: 1_000, label: 'outreach re-search done' },
+        {
+          label: 'outreach re-search done',
+          timeoutMs: 180_000,
+          ok: ['completed'],
+          bad: ['failed'],
+          isDone: (r) => !r.isRunning && ['completed', 'failed'].includes(String(r.status)),
+        },
       );
 
       await request(server)
         .post(`/api/outreach/prospect-companies/${state.prospectCompanyId}/dossier/generate`)
         .expect(201);
-      await waitUntil(
+      await waitJobOk(
         async () => {
           const st = await request(server).get(
             `/api/outreach/prospect-companies/${state.prospectCompanyId}/dossier/status`,
           );
-          return st.status === 200 && (st.body.isRunning === false || st.body.hasDossier === true);
+          const running = Boolean(st.body.isRunning || st.body.isQueued);
+          const err = st.body.error || null;
+          return {
+            status: err ? 'failed' : running ? 'running' : st.body.hasDossier ? 'completed' : 'pending',
+            error: err,
+            isRunning: running,
+            hasDossier: Boolean(st.body.hasDossier),
+          };
         },
-        { timeoutMs: 60_000, intervalMs: 1_000, label: 'dossier done' },
+        {
+          label: 'dossier done',
+          timeoutMs: 180_000,
+          ok: ['completed'],
+          bad: ['failed'],
+          isDone: (r) => !r.isRunning && (Boolean(r.hasDossier) || String(r.status) === 'failed'),
+        },
       );
+      const dossier = await request(server)
+        .get(`/api/outreach/prospect-companies/${state.prospectCompanyId}/dossier/latest`)
+        .expect(200);
+      expect(dossierHasContent(dossier.body?.content || dossier.body)).toBe(true);
 
       await request(server)
         .post(`/api/outreach/prospect-companies/${state.prospectCompanyId}/outreach-pack/generate`)
         .expect(201);
-      await waitUntil(
+      await waitJobOk(
         async () => {
           const st = await request(server).get(
             `/api/outreach/prospect-companies/${state.prospectCompanyId}/outreach-pack/status`,
           );
-          return st.status === 200 && st.body.isRunning === false;
+          const running = Boolean(st.body.isRunning || st.body.isQueued);
+          const err = st.body.error || null;
+          return {
+            status: err ? 'failed' : running ? 'running' : 'completed',
+            error: err,
+            isRunning: running,
+          };
         },
-        { timeoutMs: 60_000, intervalMs: 1_000, label: 'outreach pack done' },
+        {
+          label: 'outreach pack done',
+          timeoutMs: 180_000,
+          ok: ['completed'],
+          bad: ['failed'],
+          isDone: (r) => !r.isRunning && ['completed', 'failed'].includes(String(r.status)),
+        },
       );
-    }, 180_000);
+      const pack = await request(server)
+        .get(`/api/outreach/prospect-companies/${state.prospectCompanyId}/outreach-pack`)
+        .expect(200);
+      expect(pack.body).toBeTruthy();
+      expect(packHasContent(pack.body?.content || pack.body)).toBe(true);
+    }, 420_000);
   });
 
   describe('4 社媒营销', () => {
@@ -521,18 +700,49 @@ describe('business pipeline e2e (queue + worker)', () => {
         .expect(201);
       const promptId = prompt.body.id as string;
 
-      await waitUntil(
+      const promptDone = await waitJobOk(
         async () => {
           const p = await request(server).get(`/api/social/campaigns/${campaignId}/content-prompts`);
-          const row = (p.body || []).find((x: { id: string }) => x.id === promptId);
-          return row && row.status === 'ready';
+          const row = ((p.body || []) as Array<Record<string, unknown>>).find((x) => x.id === promptId);
+          return {
+            status: String(row?.status || 'pending'),
+            error: (row?.error as string) || null,
+            textPrompt: row?.textPrompt || null,
+          };
         },
-        { timeoutMs: 60_000, intervalMs: 1_000, label: 'prompt ready' },
+        {
+          label: 'prompt completed',
+          timeoutMs: 180_000,
+          ok: ['completed'],
+          bad: ['failed'],
+          assertOk: (r) => Boolean(String(r.textPrompt || '').trim()),
+        },
       );
+      expect(String(promptDone.textPrompt || '').trim().length).toBeGreaterThan(0);
 
-      await request(server)
+      const regenerated = await request(server)
         .post(`/api/social/campaigns/${campaignId}/content-prompts/${promptId}/regenerate`)
         .expect((res) => expect([200, 201]).toContain(res.status));
+      const regenPromptId = String(regenerated.body.id || promptId);
+      const regenDone = await waitJobOk(
+        async () => {
+          const p = await request(server).get(`/api/social/campaigns/${campaignId}/content-prompts`);
+          const row = ((p.body || []) as Array<Record<string, unknown>>).find((x) => x.id === regenPromptId);
+          return {
+            status: String(row?.status || 'pending'),
+            error: (row?.error as string) || null,
+            textPrompt: row?.textPrompt || null,
+          };
+        },
+        {
+          label: 'prompt regenerate completed',
+          timeoutMs: 180_000,
+          ok: ['completed'],
+          bad: ['failed'],
+          assertOk: (r) => Boolean(String(r.textPrompt || '').trim()),
+        },
+      );
+      expect(String(regenDone.textPrompt || '').trim().length).toBeGreaterThan(0);
 
       await request(server)
         .patch(`/api/social/campaigns/${campaignId}/content-prompts/${promptId}`)
@@ -543,14 +753,31 @@ describe('business pipeline e2e (queue + worker)', () => {
         .post(`/api/social/campaigns/${campaignId}/content-prompts/${promptId}/generate-now`)
         .expect(201);
       const gcId = genText.body.id as string;
-      await waitUntil(
+      const gcDone = await waitJobOk(
         async () => {
           const g = await request(server).get(`/api/social/campaigns/${campaignId}/generated-contents`);
-          const row = (g.body || []).find((x: { id: string }) => x.id === gcId);
-          return row && row.status === 'ready';
+          const row = ((g.body || []) as Array<Record<string, unknown>>).find((x) => x.id === gcId);
+          return {
+            status: String(row?.status || 'pending'),
+            error: (row?.error as string) || null,
+            title: row?.title || null,
+            textContent: row?.textContent || null,
+          };
         },
-        { timeoutMs: 60_000, intervalMs: 1_000, label: 'generated content ready' },
+        {
+          label: 'generated content completed',
+          timeoutMs: 300_000,
+          ok: ['completed'],
+          bad: ['failed'],
+          assertOk: (r) =>
+            Boolean(String(r.title || '').trim() && String(r.title) !== '生成中…') ||
+            Boolean(String(r.textContent || '').trim()),
+        },
       );
+      expect(
+        Boolean(String(gcDone.title || '').trim() && String(gcDone.title) !== '生成中…') ||
+          Boolean(String(gcDone.textContent || '').trim()),
+      ).toBe(true);
 
       await request(server)
         .patch(`/api/social/generated-contents/${gcId}/scheduled-at`)
@@ -624,21 +851,32 @@ describe('business pipeline e2e (queue + worker)', () => {
         .post(`/api/social/campaigns/${campaignId}/content-prompts`)
         .send({ contentType: 'video', videoPrompt: '15秒产品短视频' })
         .expect(201);
-      await waitUntil(
+      const videoPromptId = String(videoPrompt.body.id);
+      await waitJobOk(
         async () => {
           const p = await request(server).get(`/api/social/campaigns/${campaignId}/content-prompts`);
-          const row = (p.body || []).find((x: { id: string }) => x.id === videoPrompt.body.id);
-          return row && row.status === 'ready';
+          const row = ((p.body || []) as Array<Record<string, unknown>>).find((x) => x.id === videoPromptId);
+          return {
+            status: String(row?.status || 'pending'),
+            error: (row?.error as string) || null,
+            textPrompt: row?.textPrompt || row?.videoPrompt || null,
+          };
         },
-        { timeoutMs: 60_000, intervalMs: 1_000, label: 'video prompt ready' },
+        {
+          label: 'video prompt completed',
+          timeoutMs: 180_000,
+          ok: ['completed'],
+          bad: ['failed'],
+          assertOk: (r) => Boolean(String(r.textPrompt || '').trim()),
+        },
       );
 
       await request(server)
-        .delete(`/api/social/campaigns/${campaignId}/content-prompts/${videoPrompt.body.id}`)
+        .delete(`/api/social/campaigns/${campaignId}/content-prompts/${videoPromptId}`)
         .expect(200);
 
       await request(server).delete(`/api/social/campaigns/${campaignId}`).expect(200);
-    }, 180_000);
+    }, 600_000);
 
     it('strategies list/create/toggle/delete + publish-config', async () => {
       const created = await request(server)

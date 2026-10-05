@@ -50,5 +50,5 @@ export function calculateProfileCompleteness(profile: CompanyProfileData | null)
   score += countScore(profile.painPoints?.length || 0, 3, 9);
   score += countScore(profile.buyingTriggers?.length || 0, 3, 8);
 
-  return Math.min(score, 100);
+  return Math.round(Math.min(score, 100));
 }

@@ -1,8 +1,44 @@
 import { expect, type Page } from "@playwright/test";
 
+/** Knowledge 资料库：上传后自动打开的进度弹窗（无 radix data-state） */
+async function dismissKnowledgeFixedModals(page: Page): Promise<boolean> {
+  const modal = page.locator("div.fixed.inset-0.z-50").filter({
+    has: page.getByRole("heading", {
+      name: /文件组进度|文件夹组进度|网站智采|组内详情/,
+    }),
+  });
+  if ((await modal.count().catch(() => 0)) === 0) return false;
+
+  const root = modal.first();
+  const labeledClose = root.getByRole("button", { name: /关闭/i });
+  if ((await labeledClose.count().catch(() => 0)) > 0) {
+    await labeledClose.first().click({ force: true }).catch(() => {});
+  } else {
+    const headerClose = root.locator("div.border-b").locator("button").last();
+    if ((await headerClose.count().catch(() => 0)) > 0) {
+      await headerClose.click({ force: true }).catch(() => {});
+    } else {
+      await root
+        .locator("button")
+        .filter({ has: page.locator("svg") })
+        .first()
+        .click({ force: true })
+        .catch(() => {});
+    }
+  }
+  await page.keyboard.press("Escape").catch(() => {});
+  await modal.first().waitFor({ state: "hidden", timeout: 3_000 }).catch(() => {});
+  return true;
+}
+
 /** Dismiss modal / sheet overlays that intercept sidebar clicks. */
 export async function dismissOverlays(page: Page): Promise<void> {
   for (let i = 0; i < 8; i++) {
+    if (await dismissKnowledgeFixedModals(page)) {
+      await page.waitForTimeout(200);
+      continue;
+    }
+
     const overlay = page.locator(
       "[data-slot='sheet-overlay'][data-state='open'], [data-slot='dialog-overlay'][data-state='open'], div.fixed.inset-0.z-50[data-state='open']",
     );

@@ -18,6 +18,7 @@ export class JobsService {
     }
     const job = await this.queue.add(name, data, {
       jobId: opts?.jobId,
+      attempts: 1,
       removeOnComplete: 1000,
       removeOnFail: 5000,
     });

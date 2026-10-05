@@ -2,10 +2,9 @@
  * KB 证据抽取（对齐 Python kb/evidence_extractor.py）。
  * 5 类型并行 LLM 调用，写入 Evidence 表。
  */
-import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { asc, eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
-import { createChatModel } from '../agent/llm.js';
+import { chatJsonSchema, type JsonSchemaSpec } from '../agent/llm.js';
 import { nowIso, toJson } from '../common/json.js';
 import { resolveOwnerUserId } from '../common/owner.js';
 import { getDb, schema } from '../db/index.js';
@@ -21,67 +20,87 @@ export const EVIDENCE_TYPES = [
 export type EvidenceType = (typeof EVIDENCE_TYPES)[number];
 
 const EVIDENCE_PROMPTS: Record<EvidenceType, string> = {
-  case_study: `从下面文档内容中提取所有项目案例，输出 JSON 数组：
-[
-  {
-    "title": "项目/案例名称",
-    "content": "项目描述（50-150字，含客户、行业、地点、成果、技术等）",
-    "tags": ["客户名称", "行业", "地点"]
-  }
-]
+  case_study: `从下面文档内容中提取所有项目案例，输出 JSON 对象 { "items": [...] }：
+items 中每个元素：
+{
+  "title": "项目/案例名称",
+  "content": "项目描述（50-150字，含客户、行业、地点、成果、技术等）",
+  "tags": ["客户名称", "行业", "地点"]
+}
 要求：title、content、tags 一律使用简体中文（专有名词可保留原文并附中文说明）。
-只输出 JSON 数组本身，不要包含 markdown 代码块或其它解释。无案例则返回 []。`,
+只输出符合 schema 的 JSON。无案例则返回 { "items": [] }。`,
 
-  statistic: `从下面文档内容中提取所有数据指标，输出 JSON 数组：
-[
-  {
-    "title": "指标名称",
-    "content": "数值+单位+上下文+意义（30-80字）",
-    "tags": ["指标分类"]
-  }
-]
+  statistic: `从下面文档内容中提取所有数据指标，输出 JSON 对象 { "items": [...] }：
+items 中每个元素：
+{
+  "title": "指标名称",
+  "content": "数值+单位+上下文+意义（30-80字）",
+  "tags": ["指标分类"]
+}
 要求：title、content、tags 一律使用简体中文（数值与单位可保留国际写法）。
-只输出 JSON 数组本身。无指标则返回 []。`,
+只输出符合 schema 的 JSON。无指标则返回 { "items": [] }。`,
 
-  testimonial: `从下面文档内容中提取所有客户评价/证言，输出 JSON 数组：
-[
-  {
-    "title": "客户名称/来源",
-    "content": "证言内容（含评价人职位/角色，30-150字）",
-    "tags": ["客户行业"]
-  }
-]
+  testimonial: `从下面文档内容中提取所有客户评价/证言，输出 JSON 对象 { "items": [...] }：
+items 中每个元素：
+{
+  "title": "客户名称/来源",
+  "content": "证言内容（含评价人职位/角色，30-150字）",
+  "tags": ["客户行业"]
+}
 要求：title、content、tags 一律使用简体中文；原文为外文时请准确翻译为中文后再写入。
-只输出 JSON 数组本身。无证言则返回 []。`,
+只输出符合 schema 的 JSON。无证言则返回 { "items": [] }。`,
 
-  certification: `从下面文档内容中提取所有认证资质信息，输出 JSON 数组：
-[
-  {
-    "title": "认证名称",
-    "content": "颁发机构+获得时间+认证范围+有效期（30-120字）",
-    "tags": ["认证分类"]
-  }
-]
+  certification: `从下面文档内容中提取所有认证资质信息，输出 JSON 对象 { "items": [...] }：
+items 中每个元素：
+{
+  "title": "认证名称",
+  "content": "颁发机构+获得时间+认证范围+有效期（30-120字）",
+  "tags": ["认证分类"]
+}
 要求：title、content、tags 一律使用简体中文（认证缩写如 ISO 可保留，并配中文全称或说明）。
-只输出 JSON 数组本身。无认证则返回 []。`,
+只输出符合 schema 的 JSON。无认证则返回 { "items": [] }。`,
 
-  claim: `从下面文档内容中提取所有能力声明/核心优势/产品主张，输出 JSON 数组：
-[
-  {
-    "title": "能力/优势名称",
-    "content": "详细描述及支撑依据（30-150字）",
-    "tags": ["分类标签"]
-  }
-]
+  claim: `从下面文档内容中提取所有能力声明/核心优势/产品主张，输出 JSON 对象 { "items": [...] }：
+items 中每个元素：
+{
+  "title": "能力/优势名称",
+  "content": "详细描述及支撑依据（30-150字）",
+  "tags": ["分类标签"]
+}
 要求：title、content、tags 一律使用简体中文；原文为外文时请准确翻译为中文后再写入。
-只输出 JSON 数组本身。无内容则返回 []。`,
+只输出符合 schema 的 JSON。无内容则返回 { "items": [] }。`,
 };
 
 const SYSTEM_PROMPT =
   '你是一名专业的营销证据提取助手，擅长从企业资料中识别可引用的事实、数据、案例、证言、资质、能力主张。' +
   '无论原文是何种语言，输出的 title、content、tags 必须使用简体中文；' +
   '专有名词、标准编号、数值单位可保留原文，其余叙述一律中文。' +
-  '严格按照要求只输出 JSON 数组。';
+  '严格按照 schema 只输出 JSON 对象。';
+
+const EVIDENCE_ITEMS_SCHEMA: JsonSchemaSpec = {
+  name: 'evidence_items',
+  strict: true,
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['items'],
+    properties: {
+      items: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['title', 'content', 'tags'],
+          properties: {
+            title: { type: 'string' },
+            content: { type: 'string' },
+            tags: { type: 'array', items: { type: 'string' } },
+          },
+        },
+      },
+    },
+  },
+};
 
 const MAX_INPUT_CHARS = 6000;
 
@@ -89,43 +108,23 @@ function newEvidenceId(): string {
   return `c${randomUUID().replace(/-/g, '').slice(0, 24)}`;
 }
 
-function extractJsonArray(raw: string): Array<Record<string, unknown>> {
-  if (!raw) return [];
-  let textIn = raw.trim();
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(textIn);
-  if (fenced) textIn = fenced[1]!.trim();
-  const start = textIn.indexOf('[');
-  const end = textIn.lastIndexOf(']');
-  if (start < 0 || end <= start) return [];
-  const candidate = textIn.slice(start, end + 1);
-  try {
-    const parsed = JSON.parse(candidate) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is Record<string, unknown> => !!item && typeof item === 'object' && !Array.isArray(item),
-    );
-  } catch {
-    return [];
-  }
-}
-
 async function callLlmForType(
   content: string,
   evidenceType: EvidenceType,
 ): Promise<Array<Record<string, unknown>>> {
   try {
-    const model = createChatModel({
-      thinking: false,
+    const parsed = await chatJsonSchema<{ items: Array<Record<string, unknown>> }>({
+      system: SYSTEM_PROMPT,
+      user: `${EVIDENCE_PROMPTS[evidenceType]}\n\n---\n\n${content}`,
+      schema: EVIDENCE_ITEMS_SCHEMA,
       temperature: 0.2,
       timeout: 120_000,
       maxTokens: 2000,
     });
-    const res = await model.invoke([
-      new SystemMessage(SYSTEM_PROMPT),
-      new HumanMessage(`${EVIDENCE_PROMPTS[evidenceType]}\n\n---\n\n${content}`),
-    ]);
-    const text = typeof res.content === 'string' ? res.content : String(res.content ?? '');
-    return extractJsonArray(text);
+    return (parsed.items || []).filter(
+      (item): item is Record<string, unknown> =>
+        !!item && typeof item === 'object' && !Array.isArray(item),
+    );
   } catch {
     return [];
   }

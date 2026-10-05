@@ -1,10 +1,9 @@
-import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { Logger } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
-import { createChatModel } from '../agent/llm.js';
+import { chatJsonSchema, type JsonSchemaSpec } from '../agent/llm.js';
 import { nowIso, parseJson, toJson } from '../common/json.js';
+import { logSearchProviderFailure } from '../common/provider-errors.js';
 import { getDb, schema } from '../db/index.js';
-import { extractJsonArray } from './outreach-json.js';
 import {
   beginJobState,
   completeJobState,
@@ -17,6 +16,35 @@ const logger = new Logger('OutreachContactSearch');
 
 const CONTACT_SEARCH_TIMEOUT_MS = 30_000;
 const CONTACT_EXTRACTION_TIMEOUT_MS = 180_000;
+
+const CONTACT_EXTRACT_SCHEMA: JsonSchemaSpec = {
+  name: 'outreach_contacts',
+  strict: true,
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['contacts'],
+    properties: {
+      contacts: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['name', 'title', 'currentCompany', 'email', 'phone', 'linkedIn', 'source'],
+          properties: {
+            name: { type: 'string' },
+            title: { type: 'string' },
+            currentCompany: { type: 'string' },
+            email: { type: 'string' },
+            phone: { type: 'string' },
+            linkedIn: { type: 'string' },
+            source: { type: 'string' },
+          },
+        },
+      },
+    },
+  },
+};
 
 const CONTACT_SEARCH_ROLES = [
   'CEO OR President OR Managing Director OR General Manager',
@@ -259,8 +287,10 @@ async function searchContactsWithExa(
       }
       succeeded += 1;
     } catch (exc) {
-      logger.warn(
-        `outreach exa contact search failed for ${companyName} / ${role}: ${exc instanceof Error ? exc.message : String(exc)}`,
+      logSearchProviderFailure(
+        logger,
+        `outreach exa contact search failed for ${companyName} / ${role}`,
+        exc,
       );
     }
   }
@@ -311,8 +341,10 @@ async function searchContactsWithTavily(
       }
       succeeded += 1;
     } catch (exc) {
-      logger.warn(
-        `outreach tavily contact search failed for ${companyName} / ${role}: ${exc instanceof Error ? exc.message : String(exc)}`,
+      logSearchProviderFailure(
+        logger,
+        `outreach tavily contact search failed for ${companyName} / ${role}`,
+        exc,
       );
     }
   }
@@ -359,32 +391,34 @@ async function extractContactsForRole(
 
   const system = [
     `Extract contacts for role "${role}". `,
-    'Return JSON array only. Each person must be a separate object. ',
+    'Return a JSON object { "contacts": [...] }. Each person must be a separate object. ',
     'Only include people whose current company matches the target company. ',
     'If the source is a third-party profile such as LinkedIn or The Org, each returned item must include currentCompany exactly as shown in the profile. ',
-    'If the source is an official page on the target company website, you may include a person even when currentCompany is omitted, but only when the page clearly shows they belong to the target company team. ',
+    'If the source is an official page on the target company website, you may include a person even when currentCompany is empty, but only when the page clearly shows they belong to the target company team. ',
     'If company ownership cannot be confirmed from the source, exclude the person. ',
-    'Do not infer company ownership from the email domain.',
+    'Do not infer company ownership from the email domain. ',
+    'Use empty strings for unknown email/phone/linkedIn/currentCompany fields.',
   ].join('');
 
   const user =
     `Target company names: ${targetNamesText}\n` +
     (targetDomainText ? `Target company domain: ${targetDomainText}\n` : '') +
     'Results:\n' +
-    JSON.stringify(results) +
-    '\n\nFormat: [{"name":"John Doe","title":"CEO","currentCompany":"Target Company","email":"...","phone":"...","linkedIn":"...","source":"exact result url"}]';
+    JSON.stringify(results);
 
   let parsedItems: ContactCandidate[] = [];
   try {
-    const model = createChatModel({
-      thinking: false,
+    const parsed = await chatJsonSchema<{ contacts: ContactCandidate[] }>({
+      system,
+      user,
+      schema: CONTACT_EXTRACT_SCHEMA,
       temperature: 0.1,
       timeout: CONTACT_EXTRACTION_TIMEOUT_MS,
       maxTokens: 2000,
     });
-    const res = await model.invoke([new SystemMessage(system), new HumanMessage(user)]);
-    const content = typeof res.content === 'string' ? res.content : String(res.content ?? '');
-    parsedItems = extractJsonArray(content);
+    parsedItems = (parsed.contacts || []).filter(
+      (item): item is ContactCandidate => item != null && typeof item === 'object',
+    );
   } catch (exc) {
     logger.warn(
       `outreach contact extraction failed for role ${role}: ${exc instanceof Error ? exc.message : String(exc)}`,

@@ -1,11 +1,33 @@
 import { readFileSync } from 'node:fs';
 import { extname } from 'node:path';
+import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { ChatOpenAI } from '@langchain/openai';
 
 export type LlmEnv = {
   apiKey: string;
   baseURL: string;
   model: string;
+};
+
+/** OpenAI/DashScope compatible response_format for structured JSON. */
+export type LlmResponseFormat =
+  | { type: 'json_object' }
+  | {
+      type: 'json_schema';
+      json_schema: {
+        name: string;
+        description?: string;
+        schema: Record<string, unknown>;
+        strict?: boolean;
+      };
+    };
+
+/** Spec passed to chatJsonSchema (root schema must be type: object). */
+export type JsonSchemaSpec = {
+  name: string;
+  description?: string;
+  schema: Record<string, unknown>;
+  strict?: boolean;
 };
 
 export function readLlmEnv(): LlmEnv {
@@ -29,15 +51,57 @@ export function readLlmEnv(): LlmEnv {
   return { apiKey, baseURL, model };
 }
 
+function buildModelKwargs(opts?: {
+  thinking?: boolean;
+  responseFormat?: LlmResponseFormat;
+}): Record<string, unknown> {
+  const thinking = opts?.thinking ?? true;
+  const kwargs: Record<string, unknown> = {
+    enable_thinking: thinking,
+  };
+  if (!opts?.responseFormat) return kwargs;
+  if (opts.responseFormat.type === 'json_object') {
+    kwargs.response_format = { type: 'json_object' };
+    return kwargs;
+  }
+  const spec = opts.responseFormat.json_schema;
+  kwargs.response_format = {
+    type: 'json_schema',
+    json_schema: {
+      name: spec.name,
+      ...(spec.description ? { description: spec.description } : {}),
+      strict: spec.strict ?? true,
+      schema: spec.schema,
+    },
+  };
+  return kwargs;
+}
+
+export function messageContentToText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((p) =>
+        typeof p === 'string'
+          ? p
+          : p && typeof p === 'object' && 'text' in p
+            ? String((p as { text?: unknown }).text ?? '')
+            : '',
+      )
+      .join('');
+  }
+  return content == null ? '' : String(content);
+}
+
 export function createChatModel(opts?: {
   thinking?: boolean;
   temperature?: number;
   timeout?: number;
   maxTokens?: number;
   model?: string;
+  responseFormat?: LlmResponseFormat;
 }): ChatOpenAI {
   const env = readLlmEnv();
-  const thinking = opts?.thinking ?? true;
   return new ChatOpenAI({
     apiKey: env.apiKey,
     model: opts?.model || env.model,
@@ -46,8 +110,57 @@ export function createChatModel(opts?: {
     maxTokens: opts?.maxTokens ?? 4096,
     maxRetries: 1,
     configuration: { baseURL: env.baseURL },
-    modelKwargs: thinking ? { enable_thinking: true } : { enable_thinking: false },
+    modelKwargs: buildModelKwargs({
+      thinking: opts?.thinking,
+      responseFormat: opts?.responseFormat,
+    }),
   });
+}
+
+/**
+ * Call chat with DashScope/OpenAI response_format=json_schema (strict).
+ * Root schema must be an object. Thinking is forced off.
+ */
+export async function chatJsonSchema<T = Record<string, unknown>>(opts: {
+  system?: string;
+  user: string;
+  schema: JsonSchemaSpec;
+  temperature?: number;
+  timeout?: number;
+  maxTokens?: number;
+  model?: string;
+}): Promise<T> {
+  const model = createChatModel({
+    thinking: false,
+    temperature: opts.temperature ?? 0.1,
+    timeout: opts.timeout ?? 60_000,
+    maxTokens: opts.maxTokens ?? 4096,
+    model: opts.model,
+    responseFormat: {
+      type: 'json_schema',
+      json_schema: {
+        name: opts.schema.name,
+        description: opts.schema.description,
+        schema: opts.schema.schema,
+        strict: opts.schema.strict ?? true,
+      },
+    },
+  });
+
+  const messages = [];
+  if (opts.system?.trim()) messages.push(new SystemMessage(opts.system));
+  messages.push(new HumanMessage(opts.user));
+
+  const res = await model.invoke(messages);
+  const text = messageContentToText(res.content).trim();
+  if (!text) throw new Error('LLM json_schema 返回空内容');
+  try {
+    return JSON.parse(text) as T;
+  } catch (exc) {
+    throw new Error(
+      `Failed to parse json_schema result: ${exc instanceof Error ? exc.message : String(exc)}; raw=${text.slice(0, 300)}`,
+    );
+  }
 }
 
 function mimeForPath(filePath: string): string {

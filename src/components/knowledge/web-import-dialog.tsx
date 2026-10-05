@@ -362,6 +362,8 @@ export function WebImportDialog({ open, onClose, initialGroupId = null, initialU
             </h2>
           </div>
           <button
+            type="button"
+            aria-label="关闭"
             onClick={handleClose}
             className="p-2 rounded-lg hover:bg-white/10 transition-colors"
           >

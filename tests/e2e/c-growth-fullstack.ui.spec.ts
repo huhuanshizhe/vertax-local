@@ -1,36 +1,41 @@
 import { expect, test } from "@playwright/test";
-import { seedClientLogin } from "./helpers/auth";
+import { topicClusterHasContent, waitGrowthTopicsSynced } from "./helpers/api-jobs";
+import { NODE_BASE, seedClientLogin } from "./helpers/auth";
 import { clickSidebarNav } from "./helpers/nav";
 import { assertPageHealthy, trackPageErrors } from "./helpers/page-health";
-import { DEFAULT_JOB_TIMEOUT_MS, waitUntil } from "./helpers/wait";
+import { DEFAULT_JOB_TIMEOUT_MS } from "./helpers/wait";
 
 test.describe("growth fullstack UI", () => {
   test.beforeAll(async ({ request }) => {
     await seedClientLogin(request, { userId: "pw-growth-fs", name: "Growth FS User" });
   });
 
-  test("主题集群 / 内容规划 / 内容库", async ({ page }) => {
+  test("主题集群 / 内容规划 / 内容库", async ({ page, request }) => {
     const pageErrors = trackPageErrors(page);
-    test.setTimeout(DEFAULT_JOB_TIMEOUT_MS + 120_000);
+    test.setTimeout(DEFAULT_JOB_TIMEOUT_MS * 2);
 
-    // Topics
     await page.goto("/customer/growth/topics", { waitUntil: "domcontentloaded" });
     await assertPageHealthy(page, "growth-topics", { landmark: /主题集群/ });
+
+    const beforeRes = await request.get(`${NODE_BASE}/api/growth/topics`);
+    const beforeBody = beforeRes.ok() ? await beforeRes.json() : {};
+    const beforeSync = beforeBody?.content?.lastSyncedAt ?? null;
 
     const regen = page.getByRole("button", { name: /重新生成|生成主题/ }).first();
     if (await regen.isVisible().catch(() => false)) {
       await regen.click();
       const confirm = page.getByRole("button", { name: /确认重新生成|确认/ }).first();
       if (await confirm.isVisible().catch(() => false)) await confirm.click();
-      await waitUntil(
-        async () => {
-          const busy = await page.getByText(/正在重新生成|正在生成主题|同步正在进行/).isVisible().catch(() => false);
-          return !busy;
-        },
-        { label: "topic sync done", timeoutMs: DEFAULT_JOB_TIMEOUT_MS },
-      );
-      await assertPageHealthy(page, "growth-topics-after-regen", { landmark: /主题集群/ });
+    } else {
+      const sync = await request.post(`${NODE_BASE}/api/growth/topics/sync-from-knowledge`, {
+        data: { force: true },
+      });
+      expect([200, 201].includes(sync.status())).toBeTruthy();
     }
+
+    const synced = await waitGrowthTopicsSynced(request, beforeSync, DEFAULT_JOB_TIMEOUT_MS);
+    expect(topicClusterHasContent(synced.content)).toBe(true);
+    await assertPageHealthy(page, "growth-topics-after-regen", { landmark: /主题集群/ });
 
     await clickSidebarNav(page, {
       expand: "内容增长",
@@ -46,14 +51,13 @@ test.describe("growth fullstack UI", () => {
       const start = page.getByRole("button", { name: /开始生成|确认生成/ }).last();
       if (await start.isVisible().catch(() => false) && (await start.isEnabled().catch(() => false))) {
         await start.click();
-        await page.getByText("AI正在生成规划").waitFor({ state: "hidden", timeout: DEFAULT_JOB_TIMEOUT_MS }).catch(() => {});
+        await page.getByText("AI正在生成规划").waitFor({ state: "hidden", timeout: DEFAULT_JOB_TIMEOUT_MS });
       } else {
         await page.keyboard.press("Escape");
       }
       await assertPageHealthy(page, "growth-plans-after-gen");
     }
 
-    // Ensure at least one plan is「就绪」so content creation can start
     const editPlan = page.getByRole("button", { name: /编辑|打开/ }).first();
     const planCard = page.locator("main").getByText(/规划|persona|关键词/i).first();
     if (await editPlan.isVisible().catch(() => false)) {
@@ -80,7 +84,6 @@ test.describe("growth fullstack UI", () => {
     const create = page.getByRole("button", { name: "新建内容" }).first();
     if (await create.isVisible().catch(() => false)) {
       await create.click();
-      // Pick a ready plan if the select is available
       const planTrigger = page.getByRole("combobox").first();
       if (await planTrigger.isVisible().catch(() => false) && (await planTrigger.isEnabled().catch(() => false))) {
         await planTrigger.click();
@@ -93,9 +96,8 @@ test.describe("growth fullstack UI", () => {
         (await startCreate.isEnabled().catch(() => false))
       ) {
         await startCreate.click();
-        await page.getByText(/AI正在生成内容/).waitFor({ state: "hidden", timeout: DEFAULT_JOB_TIMEOUT_MS }).catch(() => {});
+        await page.getByText(/AI正在生成内容/).waitFor({ state: "hidden", timeout: DEFAULT_JOB_TIMEOUT_MS });
       } else {
-        // No ready plan — close dialog and continue with list/preview smoke
         await page.getByRole("button", { name: "取消" }).click().catch(() => page.keyboard.press("Escape"));
       }
     }

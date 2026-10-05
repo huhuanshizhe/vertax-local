@@ -1,8 +1,15 @@
 import { expect, test } from "@playwright/test";
+import {
+  waitCandidateEnrich,
+  waitDiscoveryCompleted,
+  waitDossierReady,
+  waitOutreachContactSearch,
+  waitOutreachPackReady,
+} from "./helpers/api-jobs";
 import { NODE_BASE, seedClientLogin } from "./helpers/auth";
 import { clickSidebarNav, dismissOverlays } from "./helpers/nav";
 import { assertPageHealthy, trackPageErrors } from "./helpers/page-health";
-import { DEFAULT_JOB_TIMEOUT_MS, waitUntil } from "./helpers/wait";
+import { DEFAULT_JOB_TIMEOUT_MS } from "./helpers/wait";
 
 test.describe("radar fullstack UI", () => {
   test.beforeAll(async ({ request }) => {
@@ -11,7 +18,7 @@ test.describe("radar fullstack UI", () => {
 
   test("工作台 / 候选池 / 外联库", async ({ page, request }) => {
     const pageErrors = trackPageErrors(page);
-    test.setTimeout(DEFAULT_JOB_TIMEOUT_MS * 2);
+    test.setTimeout(DEFAULT_JOB_TIMEOUT_MS * 4);
 
     // Workspace
     await page.goto("/customer/radar", { waitUntil: "domcontentloaded" });
@@ -24,7 +31,6 @@ test.describe("radar fullstack UI", () => {
       const label = await pauseOrResume.innerText();
       await pauseOrResume.click();
       await page.waitForTimeout(800);
-      // toggle back
       await page.getByRole("button", { name: label.includes("暂停") ? "继续" : "暂停" }).first().click().catch(() => {});
     }
 
@@ -42,17 +48,13 @@ test.describe("radar fullstack UI", () => {
     const manual = page.getByRole("button", { name: "手动发现" }).first();
     if (await manual.isVisible().catch(() => false)) {
       await manual.click();
-      await waitUntil(
-        async () => {
-          const ws = await request.get(`${NODE_BASE}/api/radar/workspace`);
-          if (!ws.ok()) return false;
-          const body = await ws.json();
-          const run = body?.discovery?.latestRun || body?.recentDiscoveryRuns?.[0];
-          const status = run?.status || body?.discovery?.status;
-          return ["completed", "failed", "idle"].includes(String(status || "")) || Boolean(body?.discovery);
-        },
-        { label: "manual discovery settle", timeoutMs: DEFAULT_JOB_TIMEOUT_MS },
-      );
+      await waitDiscoveryCompleted(request, DEFAULT_JOB_TIMEOUT_MS);
+      const list = await request.get(`${NODE_BASE}/api/radar/candidates?limit=20`);
+      expect(list.ok()).toBeTruthy();
+      const body = await list.json();
+      expect(Array.isArray(body?.candidates)).toBe(true);
+    } else {
+      throw new Error("未找到「手动发现」按钮，无法验收 discovery");
     }
 
     const detailLink = page.getByText(/发现任务详情|查看详情|已完成|失败/).first();
@@ -82,26 +84,45 @@ test.describe("radar fullstack UI", () => {
     let body = list.ok() ? await list.json() : {};
     let candidates = body?.candidates || [];
     if (!candidates.length) {
-      // seed via API so UI actions still real
-      await request.post(`${NODE_BASE}/api/radar/candidates`).catch(() => null);
+      // 无候选时用 API 触发一次发现，仍以 API 终态验收
+      await request.post(`${NODE_BASE}/api/radar/workspace/discovery/run`, { data: {} });
+      await waitDiscoveryCompleted(request, DEFAULT_JOB_TIMEOUT_MS);
       list = await request.get(`${NODE_BASE}/api/radar/candidates?limit=5`);
       body = list.ok() ? await list.json() : {};
       candidates = body?.candidates || [];
     }
 
-    if (candidates[0]?.companyName || candidates[0]?.company_name) {
-      const name = String(candidates[0].companyName || candidates[0].company_name);
+    if (!candidates[0]?.id) {
+      throw new Error("候选池为空，无法验收 enrich / 跟进");
+    }
+
+    const candidateId = String(candidates[0].id);
+    const name = String(candidates[0].companyName || candidates[0].company_name || "");
+    if (name) {
       await page.getByText(name, { exact: false }).first().click();
       await assertPageHealthy(page, "radar-candidate-detail", { landmark: /候选|活跃度|Tier|情报/ });
 
       const tierB = page.getByRole("button", { name: /改为 Tier B|Tier B|标记B/ }).first();
       if (await tierB.isVisible().catch(() => false)) await tierB.click();
 
+      const enrichBtn = page.getByRole("button", { name: /获取情报|补充情报|重新获取情报/ }).first();
+      if (await enrichBtn.isVisible().catch(() => false)) {
+        await enrichBtn.click();
+      } else {
+        const enrichRes = await request.post(`${NODE_BASE}/api/radar/candidates/${candidateId}/enrich`);
+        expect([200, 201].includes(enrichRes.status())).toBeTruthy();
+      }
+      await waitCandidateEnrich(request, candidateId, DEFAULT_JOB_TIMEOUT_MS);
+
       const follow = page.getByRole("button", { name: /跟进/ }).first();
       if (await follow.isVisible().catch(() => false)) {
         await follow.click();
         const ok = page.getByRole("button", { name: /确认跟进/ });
         if (await ok.isVisible().catch(() => false)) await ok.click();
+      } else {
+        await request.post(`${NODE_BASE}/api/radar/candidates/${candidateId}/review`, {
+          data: { status: "candidate" },
+        });
       }
       await dismissOverlays(page);
     }
@@ -120,9 +141,15 @@ test.describe("radar fullstack UI", () => {
 
     const prospects = await request.get(`${NODE_BASE}/api/outreach/prospect-companies?limit=5`);
     const pBody = prospects.ok() ? await prospects.json() : {};
-    const companies = pBody?.companies || [];
-    if (companies[0]?.name) {
-      await page.getByText(String(companies[0].name), { exact: false }).first().click();
+    const companies = pBody?.companies || pBody?.items || [];
+    if (!companies[0]?.id) {
+      throw new Error("外联库为空，无法验收 contacts / dossier / pack");
+    }
+
+    const companyId = String(companies[0].id);
+    const companyName = String(companies[0].name || "");
+    if (companyName) {
+      await page.getByText(companyName, { exact: false }).first().click();
       await assertPageHealthy(page, "radar-prospect-detail");
 
       const sheet = page.getByRole("dialog").first();
@@ -134,14 +161,12 @@ test.describe("radar fullstack UI", () => {
       const findContacts = sheet.getByRole("button", { name: /寻找联系人|立即寻找联系人/ }).first();
       if (await findContacts.isVisible().catch(() => false)) {
         await findContacts.click({ force: true });
-        await waitUntil(
-          async () => {
-            const still = await sheet.getByText(/联系人寻找中|AI 正在.*寻找联系人/).isVisible().catch(() => false);
-            return !still;
-          },
-          { label: "contacts search", timeoutMs: DEFAULT_JOB_TIMEOUT_MS },
-        );
+      } else {
+        await request.post(`${NODE_BASE}/api/outreach/prospect-companies/${companyId}/enrich`, {
+          data: { overwriteExisting: false },
+        });
       }
+      await waitOutreachContactSearch(request, companyId, DEFAULT_JOB_TIMEOUT_MS);
 
       const addContact = sheet.getByRole("button", { name: "添加联系人" }).first();
       if (await addContact.isVisible().catch(() => false)) {
@@ -155,11 +180,10 @@ test.describe("radar fullstack UI", () => {
         const genD = sheet.getByRole("button", { name: /生成背调简报|立即生成背调简报/ }).first();
         if (await genD.isVisible().catch(() => false)) {
           await genD.click({ force: true });
-          await waitUntil(
-            async () => !(await sheet.getByText(/简报生成中|正在.*背调/).isVisible().catch(() => false)),
-            { label: "dossier", timeoutMs: DEFAULT_JOB_TIMEOUT_MS },
-          );
+        } else {
+          await request.post(`${NODE_BASE}/api/outreach/prospect-companies/${companyId}/dossier/generate`);
         }
+        await waitDossierReady(request, companyId, DEFAULT_JOB_TIMEOUT_MS);
       }
 
       const packTab = sheet.getByRole("tab", { name: /外联方案/ }).or(sheet.getByText("外联方案", { exact: true })).first();
@@ -168,11 +192,10 @@ test.describe("radar fullstack UI", () => {
         const genP = sheet.getByRole("button", { name: /生成外联方案|重新生成/ }).first();
         if (await genP.isVisible().catch(() => false)) {
           await genP.click({ force: true });
-          await waitUntil(
-            async () => !(await sheet.getByText(/外联生成中|正在.*外联方案/).isVisible().catch(() => false)),
-            { label: "outreach pack", timeoutMs: DEFAULT_JOB_TIMEOUT_MS },
-          );
+        } else {
+          await request.post(`${NODE_BASE}/api/outreach/prospect-companies/${companyId}/outreach-pack/generate`);
         }
+        await waitOutreachPackReady(request, companyId, DEFAULT_JOB_TIMEOUT_MS);
       }
     }
 

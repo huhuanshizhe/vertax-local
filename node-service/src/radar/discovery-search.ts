@@ -1,4 +1,5 @@
 import { Logger } from '@nestjs/common';
+import { isProviderQuotaOrBillingError, logSearchProviderFailure } from '../common/provider-errors.js';
 import { composeLocalSearchQuery } from './discovery-keywords.js';
 
 const logger = new Logger('RadarDiscoverySearch');
@@ -37,57 +38,73 @@ async function requestJson(
 export async function searchExa(query: string): Promise<SearchResultItem[]> {
   const apiKey = (process.env.EXA_API_KEY || '').trim();
   if (!apiKey) return [];
-  const data = await requestJson('https://api.exa.ai/search', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-    body: {
-      query,
-      numResults: 6,
-      type: 'auto',
-      contents: { text: { maxCharacters: 1200 } },
-    },
-  });
-  const results = data.results;
-  if (!Array.isArray(results)) return [];
-  return results
-    .filter((item): item is Record<string, unknown> => item != null && typeof item === 'object')
-    .filter((item) => item.url)
-    .slice(0, 6)
-    .map((item) => ({
-      source: 'exa',
-      title: item.title as string | undefined,
-      url: item.url as string | undefined,
-      snippet: (item.text as string | undefined) ?? null,
-    }));
+  try {
+    const data = await requestJson('https://api.exa.ai/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
+      body: {
+        query,
+        numResults: 6,
+        type: 'auto',
+        contents: { text: { maxCharacters: 1200 } },
+      },
+    });
+    const results = data.results;
+    if (!Array.isArray(results)) return [];
+    return results
+      .filter((item): item is Record<string, unknown> => item != null && typeof item === 'object')
+      .filter((item) => item.url)
+      .slice(0, 6)
+      .map((item) => ({
+        source: 'exa',
+        title: item.title as string | undefined,
+        url: item.url as string | undefined,
+        snippet: (item.text as string | undefined) ?? null,
+      }));
+  } catch (exc) {
+    if (isProviderQuotaOrBillingError(exc)) {
+      logSearchProviderFailure(logger, 'radar exa search', exc);
+      return [];
+    }
+    throw exc;
+  }
 }
 
 export async function searchTavily(query: string): Promise<SearchResultItem[]> {
   const apiKey = (process.env.TAVILY_API_KEY || '').trim();
   if (!apiKey) return [];
-  const data = await requestJson('https://api.tavily.com/search', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: {
-      query,
-      max_results: 8,
-      search_depth: 'advanced',
-    },
-  });
-  const results = data.results;
-  if (!Array.isArray(results)) return [];
-  return results
-    .filter((item): item is Record<string, unknown> => item != null && typeof item === 'object')
-    .filter((item) => item.url)
-    .slice(0, 8)
-    .map((item) => ({
-      source: 'tavily',
-      title: item.title as string | undefined,
-      url: item.url as string | undefined,
-      snippet: (item.content as string | undefined) ?? null,
-    }));
+  try {
+    const data = await requestJson('https://api.tavily.com/search', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: {
+        query,
+        max_results: 8,
+        search_depth: 'advanced',
+      },
+    });
+    const results = data.results;
+    if (!Array.isArray(results)) return [];
+    return results
+      .filter((item): item is Record<string, unknown> => item != null && typeof item === 'object')
+      .filter((item) => item.url)
+      .slice(0, 8)
+      .map((item) => ({
+        source: 'tavily',
+        title: item.title as string | undefined,
+        url: item.url as string | undefined,
+        snippet: (item.content as string | undefined) ?? null,
+      }));
+  } catch (exc) {
+    if (isProviderQuotaOrBillingError(exc)) {
+      logSearchProviderFailure(logger, 'radar tavily search', exc);
+      return [];
+    }
+    throw exc;
+  }
 }
 
 export type DiscoveryProgressCallback = (
@@ -177,8 +194,15 @@ export async function runDiscoverySearches(opts: {
       } catch (exc) {
         elapsedSeconds = (performance.now() - sourceStartedAt) / 1000;
         const msg = exc instanceof Error ? exc.message : String(exc);
-        logger.warn(`radar ${sourceName} search failed for ${query} after ${elapsedSeconds.toFixed(3)}s: ${msg}`);
-        (stats.sourceErrors as Record<string, string>)[`${sourceName}:${query}`] = msg;
+        logSearchProviderFailure(
+          logger,
+          `radar ${sourceName} search failed for ${query} after ${elapsedSeconds.toFixed(3)}s`,
+          exc,
+        );
+        // Quota/billing: soft-skip — do not mark query as errored.
+        if (!isProviderQuotaOrBillingError(exc)) {
+          (stats.sourceErrors as Record<string, string>)[`${sourceName}:${query}`] = msg;
+        }
       }
 
       aggregated.push(...sourceResults);

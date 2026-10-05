@@ -38,7 +38,7 @@ async function bootstrap() {
     logger: fileLogger,
   });
   console.log(
-    `[node-worker] ready queue=default concurrency=${process.env.WORKER_CONCURRENCY || 16} sqlite=${getSqliteFilePath()}`,
+    `[node-worker] ready queue=default concurrency=${process.env.WORKER_CONCURRENCY || 16} lockDurationMs=${process.env.WORKER_LOCK_DURATION_MS || 600000} sqlite=${getSqliteFilePath()}`,
   );
   // Keep process alive; queue workers run inside Nest DI
   process.on('SIGINT', () => void app.close());
