@@ -15,6 +15,7 @@ export type SocialConnectStatus = {
   platformLabel?: string;
   connected: boolean;
   accountName?: string | null;
+  profileName?: string | null;
   lastCheckedAt?: string | null;
   message?: string | null;
 };
@@ -547,6 +548,8 @@ export function deleteCampaign(campaignId: string): Promise<{ success: boolean }
 // Content Prompt
 // ─────────────────────────────────────────────
 
+export type ContentPromptContentStatus = 'pending' | 'generating' | 'completed' | 'failed';
+
 export type ContentPrompt = {
   id: string;
   campaignId: string;
@@ -561,7 +564,10 @@ export type ContentPrompt = {
   platforms: string[];
   taskId: string | null;
   error: string | null;
+  /** @deprecated 兼容字段；以 contentStatus === 'completed' 为准 */
   generated: boolean;
+  /** 帖子内容生成态（与文案 status 分离） */
+  contentStatus?: ContentPromptContentStatus;
   createdAt: string;
   updatedAt: string;
 };
@@ -616,6 +622,24 @@ export function updateContentPrompt(
   );
 }
 
+export type PlatformPublishRecord = {
+  platform: string;
+  status: 'pending' | 'running' | 'success' | 'failed' | 'skipped';
+  lines: string[];
+  error?: string | null;
+  url?: string | null;
+  postId?: string | null;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+};
+
+export type GeneratedContentPublishStatus =
+  | 'unpublished'
+  | 'publishing'
+  | 'published'
+  | 'partial_failed'
+  | 'failed';
+
 export type GeneratedContent = {
   id: string;
   campaignId: string;
@@ -633,8 +657,9 @@ export type GeneratedContent = {
   platforms: string[];
   taskId: string | null;
   error: string | null;
-  publishStatus: 'unpublished' | 'published' | 'failed';
+  publishStatus: GeneratedContentPublishStatus;
   publishedAt: string | null;
+  publishResults?: PlatformPublishRecord[] | null;
   accountGroupId?: string | null;
   createdAt: string;
   updatedAt: string;
@@ -725,6 +750,45 @@ export function publishGeneratedContent(gcId: string, platforms?: string[]): Pro
     method: 'POST',
     body: platforms ? JSON.stringify({ platforms }) : undefined,
   });
+}
+
+/** 入队浏览器真实发布（worker 执行）；返回更新后的 GC（publishStatus=publishing） */
+export function startBrowserPublish(
+  gcId: string,
+  input: { accountGroupId: string; platforms: string[] },
+): Promise<GeneratedContent> {
+  return requestSocial<GeneratedContent>(`generated-contents/${encodeURIComponent(gcId)}/start-publish`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function getGeneratedContent(gcId: string): Promise<GeneratedContent> {
+  return requestSocial<GeneratedContent>(`generated-contents/${encodeURIComponent(gcId)}`);
+}
+
+export type PlatformPublishLogPayload = {
+  contentId: string;
+  platform: string;
+  status: PlatformPublishRecord['status'];
+  lines: string[];
+  error?: string | null;
+  url?: string | null;
+  postId?: string | null;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  updatedAt?: string;
+  source?: 'live' | 'stored' | 'empty';
+};
+
+/** 单平台最近一次发布日志（关联：帖子 id + 平台 key） */
+export function getPlatformPublishLog(
+  gcId: string,
+  platform: string,
+): Promise<PlatformPublishLogPayload> {
+  return requestSocial<PlatformPublishLogPayload>(
+    `generated-contents/${encodeURIComponent(gcId)}/publish-logs/${encodeURIComponent(platform)}`,
+  );
 }
 
 export function recordGeneratedContentPublishResults(
@@ -904,6 +968,26 @@ export function getCalendar(start: Date, end: Date): Promise<CalendarData> {
     end: end.toISOString(),
   });
   return requestSocial<CalendarData>(`calendar?${params.toString()}`);
+}
+
+export type SocialAutomationSettings = {
+  autoGenerateEnabled: boolean;
+  autoPublishEnabled: boolean;
+  updatedAt: string;
+};
+
+export function getSocialAutomationSettings(): Promise<SocialAutomationSettings> {
+  return requestSocial<SocialAutomationSettings>('automation-settings');
+}
+
+export function patchSocialAutomationSettings(body: {
+  autoGenerateEnabled?: boolean;
+  autoPublishEnabled?: boolean;
+}): Promise<SocialAutomationSettings> {
+  return requestSocial<SocialAutomationSettings>('automation-settings', {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  });
 }
 
 // ─────────────────────────────────────────────

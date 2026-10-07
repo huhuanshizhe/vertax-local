@@ -1,4 +1,4 @@
-export { formatAppIso, getAppTimezoneName, nowIso, parseAppDate } from './timeutil.js';
+export { formatAppIso, getAppTimezoneName, nowIso, parseAppDate, wallDateYmd } from './timeutil.js';
 
 export function parseJson<T>(raw: unknown, fallback: T): T {
   if (raw == null) return fallback;

@@ -19,14 +19,15 @@ import {
   resolve as pathResolve,
 } from 'node:path';
 import { badRequest, notFound } from '../common/errors.js';
-import { nowIso, parseJson, toJson } from '../common/json.js';
+import { nowIso, parseAppDate, parseJson, toJson, wallDateYmd } from '../common/json.js';
 import { generateImage, generateVideo, videoPromptDurationSec } from '../common/media-gen.js';
 import { requireOwnerUserId } from '../common/owner.js';
 import { getUploadRootDir, getWorkspaceDir } from '../common/paths.js';
 import { getDb, schema } from '../db/index.js';
 import { RemoteParserClient } from '../kb/remote-parser.client.js';
 import { JobsService } from '../queue/jobs.service.js';
-import { JOB_NAMES } from '../queue/queue.constants.js';
+import { isQueueDisabled, JOB_NAMES } from '../queue/queue.constants.js';
+import { SocialBrowserService } from './social-browser.service.js';
 import {
   buildCampaignContext,
   collectCampaignMaterials,
@@ -47,6 +48,10 @@ import {
   CAMPAIGN_REFRESH_STATUSES,
   computeCampaignStatus,
 } from './campaign-status.js';
+import {
+  loadPlatformPublishLog,
+  savePlatformPublishLog,
+} from './publish-log-store.js';
 import { randomCoverImage } from './cover-images.js';
 
 const AUTHOR = 'local';
@@ -110,6 +115,25 @@ function normalizeContentVolume(
   return out;
 }
 
+/**
+ * 手动添加提示词的随机发布时间：
+ * - 默认在活动 start～end 之间
+ * - 若当前时间已晚于 start，则在 now～end 之间
+ * - 无有效窗口（已结束等）→ null
+ */
+function randomScheduledAtInCampaignRange(
+  startDate: string | null | undefined,
+  endDate: string | null | undefined,
+  nowMs = Date.now(),
+): string | null {
+  const startMs = startDate ? Date.parse(String(startDate)) : NaN;
+  const endMs = endDate ? Date.parse(String(endDate)) : NaN;
+  if (!Number.isFinite(endMs)) return null;
+  const rangeStart = Number.isFinite(startMs) ? Math.max(startMs, nowMs) : nowMs;
+  if (endMs <= rangeStart) return null;
+  return new Date(rangeStart + Math.random() * (endMs - rangeStart)).toISOString();
+}
+
 /** Parse assorted stored datetime strings into epoch ms; invalid → null. */
 function toEpochMs(raw: unknown): number | null {
   if (raw == null) return null;
@@ -148,6 +172,80 @@ function normalizePlatforms(raw: unknown): string[] {
       .filter(Boolean);
   }
   return [];
+}
+
+/** 帖子内容生成态（与提示词文案 status 分离） */
+export type ContentGenStatus = 'pending' | 'generating' | 'completed' | 'failed';
+
+const CONTENT_GEN_STATUSES = new Set<string>(['pending', 'generating', 'completed', 'failed']);
+
+function normalizeContentStatus(raw: unknown, generated?: boolean): ContentGenStatus {
+  const s = String(raw || '').trim();
+  if (CONTENT_GEN_STATUSES.has(s)) return s as ContentGenStatus;
+  return generated ? 'completed' : 'pending';
+}
+
+function contentStatusPatch(status: ContentGenStatus): {
+  contentStatus: ContentGenStatus;
+  generated: boolean;
+} {
+  return { contentStatus: status, generated: status === 'completed' };
+}
+
+const PREGENERATE_LEAD_MS = 2 * 24 * 60 * 60 * 1000;
+
+export type PlatformPublishRecord = {
+  platform: string;
+  status: 'pending' | 'running' | 'success' | 'failed' | 'skipped';
+  lines: string[];
+  error?: string | null;
+  url?: string | null;
+  postId?: string | null;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+};
+
+const PUBLISH_LINES_MAX = 500;
+
+function parsePublishResults(raw: unknown): PlatformPublishRecord[] {
+  const parsed = typeof raw === 'string' ? parseJson<unknown>(raw, []) : raw;
+  if (!Array.isArray(parsed)) return [];
+  const out: PlatformPublishRecord[] = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue;
+    const o = item as Record<string, unknown>;
+    const platform = String(o.platform || '').trim();
+    if (!platform) continue;
+    const statusRaw = String(o.status || 'pending');
+    const status = (
+      ['pending', 'running', 'success', 'failed', 'skipped'].includes(statusRaw)
+        ? statusRaw
+        : 'pending'
+    ) as PlatformPublishRecord['status'];
+    const lines = Array.isArray(o.lines)
+      ? o.lines.map((l) => String(l ?? '')).filter(Boolean).slice(-PUBLISH_LINES_MAX)
+      : [];
+    out.push({
+      platform,
+      status,
+      lines,
+      error: o.error != null ? String(o.error) : null,
+      url: o.url != null ? String(o.url) : null,
+      postId: o.postId != null ? String(o.postId) : o.post_id != null ? String(o.post_id) : null,
+      startedAt: o.startedAt != null ? String(o.startedAt) : null,
+      finishedAt: o.finishedAt != null ? String(o.finishedAt) : null,
+    });
+  }
+  return out;
+}
+
+function buildPublishContentText(title?: string | null, textContent?: string | null): string {
+  return [title, textContent].map((part) => String(part || '').trim()).filter(Boolean).join('\n\n');
+}
+
+function extractAssetIdFromPublicUrl(url: string): string | null {
+  const m = String(url || '').match(/\/api\/social\/assets\/([^/?#]+)/i);
+  return m?.[1] ? decodeURIComponent(m[1]) : null;
 }
 
 /**
@@ -257,6 +355,7 @@ export class SocialService {
   constructor(
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(RemoteParserClient) private readonly parser: RemoteParserClient,
+    @Inject(SocialBrowserService) private readonly browser: SocialBrowserService,
   ) {}
 
   listAccounts() {
@@ -466,6 +565,7 @@ export class SocialService {
             taskId: null,
             error: null,
             generated: false,
+            contentStatus: 'pending',
             createdAt: now,
             updatedAt: now,
             durationSec: item.type === 'video_post' ? videoPromptDurationSec() : null,
@@ -521,6 +621,13 @@ export class SocialService {
       ? computeCampaignStatus(nextStartDate, nextEndDate)
       : c.status;
 
+    const nextCoverImage =
+      body.coverImage !== undefined
+        ? body.coverImage == null || body.coverImage === ''
+          ? null
+          : String(body.coverImage)
+        : c.coverImage;
+
     getDb()
       .update(schema.socialCampaign)
       .set({
@@ -529,6 +636,7 @@ export class SocialService {
         status,
         platforms: body.platforms != null ? toJson(body.platforms) : c.platforms,
         metadata: body.metadata != null ? toJson(body.metadata) : c.metadata,
+        coverImage: nextCoverImage,
         startDate: nextStartDate,
         endDate: nextEndDate,
         accountGroupId: nextAccountGroupId,
@@ -668,7 +776,17 @@ export class SocialService {
       .where(eq(schema.contentPrompt.campaignId, campaignId))
       .orderBy(desc(schema.contentPrompt.createdAt))
       .all()
-      .map((p) => ({ ...p, platforms: normalizePlatforms(p.platforms) }));
+      .map((p) => this.mapPromptRow(p));
+  }
+
+  private mapPromptRow(p: typeof schema.contentPrompt.$inferSelect) {
+    const contentStatus = normalizeContentStatus(p.contentStatus, Boolean(p.generated));
+    return {
+      ...p,
+      platforms: normalizePlatforms(p.platforms),
+      contentStatus,
+      generated: contentStatus === 'completed',
+    };
   }
 
   createPrompt(campaignId: string, body: Record<string, unknown>) {
@@ -678,6 +796,7 @@ export class SocialService {
     }
 
     const campaign = this.getCampaign(campaignId);
+    if (campaign.status === 'ended') badRequest('活动已结束，无法添加提示词');
     const contentType = String(body.contentType || '').trim();
     if (contentType !== 'image_post' && contentType !== 'video_post') {
       badRequest('contentType 须为 image_post 或 video_post');
@@ -690,12 +809,7 @@ export class SocialService {
         ? normalizePlatforms(body.platforms)
         : normalizePlatforms(campaign.platforms);
 
-    let scheduledAt: string | null = null;
-    const startMs = campaign.startDate ? Date.parse(String(campaign.startDate)) : NaN;
-    const endMs = campaign.endDate ? Date.parse(String(campaign.endDate)) : NaN;
-    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
-      scheduledAt = new Date(startMs + Math.random() * (endMs - startMs)).toISOString();
-    }
+    const scheduledAt = randomScheduledAtInCampaignRange(campaign.startDate, campaign.endDate);
 
     getDb()
       .insert(schema.contentPrompt)
@@ -712,6 +826,7 @@ export class SocialService {
         taskId: null,
         error: null,
         generated: false,
+        contentStatus: 'pending',
         createdAt: now,
         updatedAt: now,
         durationSec: contentType === 'video_post' ? videoPromptDurationSec() : null,
@@ -721,7 +836,7 @@ export class SocialService {
     void this.jobs
       .enqueue(JOB_NAMES.SOCIAL_PROMPT, { campaignId, promptId: id })
       .then((job) => {
-        if (!job?.id) return;
+        if (!job?.id || String(job.id).startsWith('noop-')) return;
         getDb()
           .update(schema.contentPrompt)
           .set({ taskId: String(job.id), updatedAt: nowIso() })
@@ -783,7 +898,7 @@ export class SocialService {
   getPrompt(id: string) {
     const p = getDb().select().from(schema.contentPrompt).where(eq(schema.contentPrompt.id, id)).get();
     if (!p) notFound('内容提示不存在');
-    return { ...p, platforms: normalizePlatforms(p.platforms) };
+    return this.mapPromptRow(p);
   }
 
   patchPrompt(campaignId: string, promptId: string, body: Record<string, unknown>) {
@@ -887,91 +1002,65 @@ export class SocialService {
       .where(eq(schema.generatedContent.campaignId, campaignId))
       .orderBy(desc(schema.generatedContent.createdAt))
       .all()
-      .map((g) => ({ ...g, platforms: normalizePlatforms(g.platforms) }));
+      .map((g) => this.mapGeneratedRow(g));
   }
 
   getGenerated(id: string) {
     const g = getDb().select().from(schema.generatedContent).where(eq(schema.generatedContent.id, id)).get();
     if (!g) notFound('生成内容不存在');
-    return { ...g, platforms: normalizePlatforms(g.platforms) };
+    return this.mapGeneratedRow(g);
+  }
+
+  private mapGeneratedRow(g: typeof schema.generatedContent.$inferSelect) {
+    return {
+      ...g,
+      platforms: normalizePlatforms(g.platforms),
+      publishResults: parsePublishResults(g.publishResults),
+    };
   }
 
   /**
    * 立即生成帖子。发布时间/平台取自关联提示词（无则回退活动平台）。
-   * Python `generate_now_for_prompt_payload`。
+   * 有 promptId 时写入提示词 contentStatus=generating + taskId（入队即得）。
    */
   async generateNow(campaignId: string, promptId?: string) {
     const campaign = this.getCampaign(campaignId);
-    const prompt = promptId ? this.getPrompt(promptId) : null;
-    if (prompt && prompt.campaignId !== campaignId) badRequest('提示词不属于该活动');
-    if (prompt) {
-      if (prompt.status !== 'completed') badRequest('提示词尚未就绪，无法生成内容');
-      if (prompt.generated) badRequest('该提示词已生成过内容');
+    if (!promptId) {
+      // 无提示词：仅建 GC（兼容旧入口）
+      return this.createAndEnqueueGeneratedContent(campaignId, {
+        promptId: null,
+        contentType: 'image_post',
+        platforms: normalizePlatforms(campaign.platforms),
+        scheduledAt: null,
+      });
     }
-
-    const id = randomUUID();
-    const now = nowIso();
-    const platforms = normalizePlatforms(prompt?.platforms ?? campaign.platforms ?? []);
-    const scheduledAt = prompt?.scheduledAt || null;
-
-    getDb()
-      .insert(schema.generatedContent)
-      .values({
-        id,
-        campaignId,
-        promptId: promptId || null,
-        contentType: prompt?.contentType || 'image_post',
-        status: 'generating',
-        reviewStatus: 'pending',
-        title: '生成中…',
-        textContent: '',
-        imageUrl: null,
-        videoUrl: null,
-        platforms: toJson(platforms),
-        taskId: null,
-        error: null,
-        publishStatus: 'unpublished',
-        publishedAt: null,
-        accountGroupId: null,
-        scheduledAt,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .run();
-
-    if (prompt) {
-      getDb()
-        .update(schema.contentPrompt)
-        .set({ generated: true, updatedAt: now })
-        .where(eq(schema.contentPrompt.id, prompt.id))
-        .run();
-    }
-
-    const job = await this.jobs.enqueue(JOB_NAMES.SOCIAL_CONTENT, {
-      campaignId,
-      generatedContentId: id,
-      promptId: promptId || null,
-    });
-    if (job?.id) {
-      getDb()
-        .update(schema.generatedContent)
-        .set({ taskId: String(job.id), updatedAt: nowIso() })
-        .where(eq(schema.generatedContent.id, id))
-        .run();
-    }
-    return this.getGenerated(id);
+    return this.enqueueContentForPrompt(campaignId, promptId, { allowPendingOnly: true });
   }
 
   /**
-   * 重新生成关联帖子：覆盖已有 GC，并重新从提示词拷贝 scheduledAt/platforms。
-   * Python `regenerate_content_for_prompt_payload`。
+   * 入队帖子生成（手动立即生成 / 扫描共用）。
+   * @param allowPendingOnly true=仅 pending|failed；false=允许 completed（重新生成）
    */
-  async regenerateContentForPrompt(campaignId: string, promptId: string) {
+  async enqueueContentForPrompt(
+    campaignId: string,
+    promptId: string,
+    opts?: { allowPendingOnly?: boolean },
+  ) {
+    if (isQueueDisabled()) badRequest('任务队列未启用，无法生成内容');
+
     this.getCampaign(campaignId);
     const prompt = this.getPrompt(promptId);
     if (prompt.campaignId !== campaignId) badRequest('提示词不属于该活动');
-    if (prompt.status !== 'completed') badRequest('提示词尚未就绪，无法重新生成内容');
-    if (!prompt.generated) badRequest('尚未生成关联内容，请先立即生成');
+    if (prompt.status !== 'completed') badRequest('提示词尚未就绪，无法生成内容');
+
+    const contentStatus = normalizeContentStatus(prompt.contentStatus, prompt.generated);
+    if (contentStatus === 'generating') badRequest('内容正在生成中，请稍后再试');
+    if (opts?.allowPendingOnly !== false) {
+      if (contentStatus === 'completed') badRequest('该提示词已生成过内容');
+    } else if (contentStatus !== 'completed' && contentStatus !== 'failed') {
+      // regenerate 路径：通常要求已生成过；failed 也允许再试
+      if (contentStatus === 'pending') badRequest('尚未生成关联内容，请先立即生成');
+    }
 
     const existing = getDb()
       .select()
@@ -985,54 +1074,190 @@ export class SocialService {
       .orderBy(desc(schema.generatedContent.createdAt))
       .get();
 
-    if (!existing) {
-      // 标记矛盾：允许走新建路径
+    if (existing?.status === 'generating') badRequest('该内容正在生成中，请稍后再试');
+
+    const platforms = normalizePlatforms(prompt.platforms);
+    const now = nowIso();
+    let gcId: string;
+
+    if (existing && (contentStatus === 'completed' || contentStatus === 'failed')) {
+      // 重新生成 / 失败重试：覆盖已有 GC
+      gcId = existing.id;
+      getDb()
+        .update(schema.generatedContent)
+        .set({
+          status: 'generating',
+          error: null,
+          title: '生成中…',
+          textContent: '',
+          imageUrl: null,
+          videoUrl: null,
+          reviewStatus: 'pending',
+          publishStatus: 'unpublished',
+          publishedAt: null,
+          scheduledAt: prompt.scheduledAt || null,
+          platforms: toJson(platforms),
+          contentType: prompt.contentType,
+          taskId: null,
+          updatedAt: now,
+        })
+        .where(eq(schema.generatedContent.id, gcId))
+        .run();
+    } else if (!existing) {
+      gcId = randomUUID();
+      getDb()
+        .insert(schema.generatedContent)
+        .values({
+          id: gcId,
+          campaignId,
+          promptId,
+          contentType: prompt.contentType,
+          status: 'generating',
+          reviewStatus: 'pending',
+          title: '生成中…',
+          textContent: '',
+          imageUrl: null,
+          videoUrl: null,
+          platforms: toJson(platforms),
+          taskId: null,
+          error: null,
+          publishStatus: 'unpublished',
+          publishedAt: null,
+          accountGroupId: null,
+          scheduledAt: prompt.scheduledAt || null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .run();
+    } else {
+      // pending 但已有残留 GC：覆盖再建
+      gcId = existing.id;
+      getDb()
+        .update(schema.generatedContent)
+        .set({
+          status: 'generating',
+          error: null,
+          title: '生成中…',
+          textContent: '',
+          imageUrl: null,
+          videoUrl: null,
+          reviewStatus: 'pending',
+          publishStatus: 'unpublished',
+          publishedAt: null,
+          scheduledAt: prompt.scheduledAt || null,
+          platforms: toJson(platforms),
+          contentType: prompt.contentType,
+          taskId: null,
+          updatedAt: now,
+        })
+        .where(eq(schema.generatedContent.id, gcId))
+        .run();
+    }
+
+    getDb()
+      .update(schema.contentPrompt)
+      .set({
+        ...contentStatusPatch('generating'),
+        taskId: null,
+        updatedAt: now,
+      })
+      .where(eq(schema.contentPrompt.id, promptId))
+      .run();
+
+    try {
+      const job = await this.jobs.enqueue(JOB_NAMES.SOCIAL_CONTENT, {
+        campaignId,
+        generatedContentId: gcId,
+        promptId,
+      });
+      const jobId = job?.id ? String(job.id) : '';
+      if (!jobId || jobId.startsWith('noop-')) {
+        getDb()
+          .update(schema.contentPrompt)
+          .set({ ...contentStatusPatch('pending'), taskId: null, updatedAt: nowIso() })
+          .where(eq(schema.contentPrompt.id, promptId))
+          .run();
+        badRequest('任务队列未就绪，无法生成内容');
+      }
+      getDb()
+        .update(schema.generatedContent)
+        .set({ taskId: jobId, updatedAt: nowIso() })
+        .where(eq(schema.generatedContent.id, gcId))
+        .run();
       getDb()
         .update(schema.contentPrompt)
-        .set({ generated: false, updatedAt: nowIso() })
+        .set({ taskId: jobId, updatedAt: nowIso() })
         .where(eq(schema.contentPrompt.id, promptId))
         .run();
-      return this.generateNow(campaignId, promptId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      getDb()
+        .update(schema.contentPrompt)
+        .set({ ...contentStatusPatch('pending'), taskId: null, updatedAt: nowIso() })
+        .where(eq(schema.contentPrompt.id, promptId))
+        .run();
+      badRequest(`内容生成入队失败: ${msg}`.slice(0, 500));
     }
-    if (existing.status === 'generating') badRequest('该内容正在生成中，请稍后再试');
 
+    return this.getGenerated(gcId);
+  }
+
+  private async createAndEnqueueGeneratedContent(
+    campaignId: string,
+    opts: {
+      promptId: string | null;
+      contentType: string;
+      platforms: string[];
+      scheduledAt: string | null;
+    },
+  ) {
+    if (isQueueDisabled()) badRequest('任务队列未启用，无法生成内容');
+    const id = randomUUID();
     const now = nowIso();
-    const platforms = normalizePlatforms(prompt.platforms);
     getDb()
-      .update(schema.generatedContent)
-      .set({
+      .insert(schema.generatedContent)
+      .values({
+        id,
+        campaignId,
+        promptId: opts.promptId,
+        contentType: opts.contentType,
         status: 'generating',
-        error: null,
+        reviewStatus: 'pending',
         title: '生成中…',
         textContent: '',
         imageUrl: null,
         videoUrl: null,
-        reviewStatus: 'pending',
+        platforms: toJson(opts.platforms),
+        taskId: null,
+        error: null,
         publishStatus: 'unpublished',
         publishedAt: null,
-        // 重新取关联提示词配置
-        scheduledAt: prompt.scheduledAt || null,
-        platforms: toJson(platforms),
-        contentType: prompt.contentType,
-        taskId: null,
+        accountGroupId: null,
+        scheduledAt: opts.scheduledAt,
+        createdAt: now,
         updatedAt: now,
       })
-      .where(eq(schema.generatedContent.id, existing.id))
       .run();
-
     const job = await this.jobs.enqueue(JOB_NAMES.SOCIAL_CONTENT, {
       campaignId,
-      generatedContentId: existing.id,
-      promptId,
+      generatedContentId: id,
+      promptId: opts.promptId,
     });
-    if (job?.id) {
+    if (job?.id && !String(job.id).startsWith('noop-')) {
       getDb()
         .update(schema.generatedContent)
         .set({ taskId: String(job.id), updatedAt: nowIso() })
-        .where(eq(schema.generatedContent.id, existing.id))
+        .where(eq(schema.generatedContent.id, id))
         .run();
     }
-    return this.getGenerated(existing.id);
+    return this.getGenerated(id);
+  }
+
+  /**
+   * 重新生成关联帖子：覆盖已有 GC，并重新从提示词拷贝 scheduledAt/platforms。
+   */
+  async regenerateContentForPrompt(campaignId: string, promptId: string) {
+    return this.enqueueContentForPrompt(campaignId, promptId, { allowPendingOnly: false });
   }
 
   private campaignLike(campaign: ReturnType<SocialService['getCampaign']>) {
@@ -1093,7 +1318,7 @@ export class SocialService {
     if (prompt.campaignId !== campaignId) {
       getDb()
         .update(schema.contentPrompt)
-        .set({ status: 'failed', error: '提示词不属于该活动', updatedAt: nowIso() })
+        .set({ status: 'failed', error: '提示词不属于该活动', taskId: null, updatedAt: nowIso() })
         .where(eq(schema.contentPrompt.id, promptId))
         .run();
       return { status: 'failed', error: 'campaign mismatch' };
@@ -1155,7 +1380,7 @@ export class SocialService {
           videoPrompt,
           durationSec: durationSec ?? null,
           status: 'completed',
-          generated: false,
+          ...contentStatusPatch('pending'),
           error: null,
           updatedAt: nowIso(),
         })
@@ -1175,6 +1400,13 @@ export class SocialService {
         .where(eq(schema.contentPrompt.id, promptId))
         .run();
       return { status: 'failed', error: message };
+    } finally {
+      // 文案任务结束必须清空 taskId，避免挡住帖子预生成扫描
+      getDb()
+        .update(schema.contentPrompt)
+        .set({ taskId: null, updatedAt: nowIso() })
+        .where(eq(schema.contentPrompt.id, promptId))
+        .run();
     }
   }
 
@@ -1191,6 +1423,7 @@ export class SocialService {
       return { status: 'failed', error: 'prompt not found' };
     }
 
+    let contentOutcome: ContentGenStatus = 'failed';
     try {
       const campaign = this.getCampaign(campaignId);
       const camp = this.campaignLike(campaign);
@@ -1301,18 +1534,12 @@ export class SocialService {
         .where(eq(schema.generatedContent.id, generatedContentId))
         .run();
 
-      if (!prompt.generated) {
-        getDb()
-          .update(schema.contentPrompt)
-          .set({ generated: true, updatedAt: nowIso() })
-          .where(eq(schema.contentPrompt.id, prompt.id))
-          .run();
-      }
-
+      contentOutcome = 'completed';
       return { status: 'completed', generated_content_id: generatedContentId };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(`generate content failed ${generatedContentId}: ${message}`);
+      contentOutcome = 'failed';
       getDb()
         .update(schema.generatedContent)
         .set({
@@ -1323,7 +1550,230 @@ export class SocialService {
         .where(eq(schema.generatedContent.id, generatedContentId))
         .run();
       return { status: 'failed', error: message };
+    } finally {
+      getDb()
+        .update(schema.contentPrompt)
+        .set({
+          ...contentStatusPatch(contentOutcome),
+          taskId: null,
+          updatedAt: nowIso(),
+        })
+        .where(eq(schema.contentPrompt.id, prompt.id))
+        .run();
     }
+  }
+
+  /**
+   * 5 分钟扫描：upcoming/active 活动下，计划发布时间前 2 天内、尚未生成且无 taskId 的提示词，入队生成。
+   * 独立 cron 调用；不堆积（调度层 waitForCompletion + 内存锁）。
+   */
+  async scanPregenerateContentPrompts(): Promise<{ checked: number; enqueued: number; skipped: number }> {
+    const campaigns = getDb()
+      .select({ id: schema.socialCampaign.id })
+      .from(schema.socialCampaign)
+      .where(
+        and(
+          isNull(schema.socialCampaign.deletedAt),
+          inArray(schema.socialCampaign.status, ['upcoming', 'active']),
+        ),
+      )
+      .all();
+
+    if (campaigns.length === 0) return { checked: 0, enqueued: 0, skipped: 0 };
+
+    const campaignIds = campaigns.map((c) => c.id);
+    const prompts = getDb()
+      .select()
+      .from(schema.contentPrompt)
+      .where(
+        and(
+          inArray(schema.contentPrompt.campaignId, campaignIds),
+          eq(schema.contentPrompt.status, 'completed'),
+          eq(schema.contentPrompt.contentStatus, 'pending'),
+          isNull(schema.contentPrompt.taskId),
+        ),
+      )
+      .all();
+
+    const nowMs = Date.now();
+    let enqueued = 0;
+    let skipped = 0;
+
+    for (const row of prompts) {
+      const scheduled = parseAppDate(row.scheduledAt);
+      if (!scheduled) {
+        skipped += 1;
+        continue;
+      }
+      const scheduledMs = scheduled.getTime();
+      // 计划发布时间已过：不再自动生成
+      if (nowMs >= scheduledMs) {
+        skipped += 1;
+        continue;
+      }
+      // 尚未进入「计划发布时间前 2 天」窗口
+      if (nowMs < scheduledMs - PREGENERATE_LEAD_MS) {
+        skipped += 1;
+        continue;
+      }
+      try {
+        await this.enqueueContentForPrompt(row.campaignId, row.id, { allowPendingOnly: true });
+        enqueued += 1;
+      } catch (err) {
+        skipped += 1;
+        this.logger.warn(
+          `pregenerate enqueue failed promptId=${row.id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    return { checked: prompts.length, enqueued, skipped };
+  }
+
+  /**
+   * 独立 5 分钟：寻找已生成、审核通过（或未拒绝）、计划发布时间已到、尚未发布的帖子并入队浏览器发布。
+   * 过期：计划发布日须为「今天」（APP_TIMEZONE 0:00–24:00）；跨日仍未发布的不再自动找回。
+   */
+  async scanDueBrowserPublish(): Promise<{ checked: number; enqueued: number; skipped: number }> {
+    const campaigns = getDb()
+      .select({
+        id: schema.socialCampaign.id,
+        accountGroupId: schema.socialCampaign.accountGroupId,
+      })
+      .from(schema.socialCampaign)
+      .where(
+        and(
+          isNull(schema.socialCampaign.deletedAt),
+          inArray(schema.socialCampaign.status, ['upcoming', 'active']),
+        ),
+      )
+      .all();
+    if (campaigns.length === 0) return { checked: 0, enqueued: 0, skipped: 0 };
+
+    const campaignIds = campaigns.map((c) => c.id);
+    const groupByCampaign = new Map(campaigns.map((c) => [c.id, c.accountGroupId]));
+
+    const rows = getDb()
+      .select()
+      .from(schema.generatedContent)
+      .where(
+        and(
+          inArray(schema.generatedContent.campaignId, campaignIds),
+          eq(schema.generatedContent.status, 'completed'),
+          eq(schema.generatedContent.publishStatus, 'unpublished'),
+        ),
+      )
+      .all();
+
+    const now = new Date();
+    const nowMs = now.getTime();
+    const todayYmd = wallDateYmd(now);
+    let enqueued = 0;
+    let skipped = 0;
+
+    for (const row of rows) {
+      if (row.reviewStatus === 'rejected') {
+        skipped += 1;
+        continue;
+      }
+      const scheduled = parseAppDate(row.scheduledAt);
+      if (!scheduled) {
+        skipped += 1;
+        continue;
+      }
+      // 1) 未到计划发布时间
+      if (nowMs < scheduled.getTime()) {
+        skipped += 1;
+        continue;
+      }
+      // 2) 仅当天排期可自动发布；跨日后不再找回
+      if (wallDateYmd(scheduled) !== todayYmd) {
+        skipped += 1;
+        continue;
+      }
+      const accountGroupId = String(
+        row.accountGroupId || groupByCampaign.get(row.campaignId) || '',
+      ).trim();
+      if (!accountGroupId) {
+        skipped += 1;
+        continue;
+      }
+      const platforms = normalizePlatforms(row.platforms);
+      if (platforms.length === 0) {
+        skipped += 1;
+        continue;
+      }
+      try {
+        await this.startBrowserPublish(row.id, { accountGroupId, platforms });
+        enqueued += 1;
+      } catch (err) {
+        skipped += 1;
+        this.logger.warn(
+          `auto-publish enqueue failed gcId=${row.id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    return { checked: rows.length, enqueued, skipped };
+  }
+
+  getSocialAutomationSettings() {
+    const row = this.ensureTaskSettingsRow();
+    return {
+      autoGenerateEnabled: row.socialAutoGenerateEnabled !== false,
+      autoPublishEnabled: row.socialAutoPublishEnabled !== false,
+      updatedAt: row.updatedAt,
+    };
+  }
+
+  patchSocialAutomationSettings(body: {
+    autoGenerateEnabled?: boolean;
+    autoPublishEnabled?: boolean;
+  }) {
+    const row = this.ensureTaskSettingsRow();
+    const next = {
+      socialAutoGenerateEnabled:
+        body.autoGenerateEnabled !== undefined
+          ? Boolean(body.autoGenerateEnabled)
+          : row.socialAutoGenerateEnabled !== false,
+      socialAutoPublishEnabled:
+        body.autoPublishEnabled !== undefined
+          ? Boolean(body.autoPublishEnabled)
+          : row.socialAutoPublishEnabled !== false,
+      updatedAt: nowIso(),
+    };
+    getDb().update(schema.taskSettings).set(next).where(eq(schema.taskSettings.id, 1)).run();
+    return this.getSocialAutomationSettings();
+  }
+
+  private ensureTaskSettingsRow() {
+    let row = getDb().select().from(schema.taskSettings).where(eq(schema.taskSettings.id, 1)).get();
+    if (!row) {
+      const now = nowIso();
+      getDb()
+        .insert(schema.taskSettings)
+        .values({
+          id: 1,
+          discoveryEnabled: false,
+          discoveryInfoEnabled: false,
+          kbEnabled: true,
+          growthEnabled: true,
+          socialAutoGenerateEnabled: true,
+          socialAutoPublishEnabled: true,
+          updatedAt: now,
+        })
+        .run();
+      row = getDb().select().from(schema.taskSettings).where(eq(schema.taskSettings.id, 1)).get()!;
+    }
+    return row;
+  }
+
+  isSocialAutoGenerateEnabled(): boolean {
+    return this.ensureTaskSettingsRow().socialAutoGenerateEnabled !== false;
+  }
+
+  isSocialAutoPublishEnabled(): boolean {
+    return this.ensureTaskSettingsRow().socialAutoPublishEnabled !== false;
   }
 
   patchGenerated(id: string, body: Record<string, unknown>) {
@@ -1409,6 +1859,7 @@ export class SocialService {
     return this.getGenerated(id);
   }
 
+  /** @deprecated 改用 startBrowserPublish；保留仅写库的兼容入口 */
   publishGenerated(id: string) {
     getDb()
       .update(schema.generatedContent)
@@ -1416,6 +1867,441 @@ export class SocialService {
       .where(eq(schema.generatedContent.id, id))
       .run();
     return { published: true, id };
+  }
+
+  private resolveMediaLocalPath(publicUrl: string | null | undefined): string | null {
+    const url = String(publicUrl || '').trim();
+    if (!url) return null;
+    if (existsSync(url) && statSync(url).isFile()) return pathResolve(url);
+    const assetId = extractAssetIdFromPublicUrl(url);
+    if (!assetId) return null;
+    const row = getDb().select().from(schema.asset).where(eq(schema.asset.id, assetId)).get();
+    if (!row?.storageKey || row.storageKey.startsWith('web://')) return null;
+    try {
+      const filePath = resolveUnderUploadRoot(row.storageKey);
+      if (existsSync(filePath) && statSync(filePath).isFile()) return filePath;
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
+  /** 按「帖子 id + 平台 key」落盘最近一次发布日志。 */
+  private persistPlatformPublishLog(gcId: string, rec: PlatformPublishRecord) {
+    try {
+      savePlatformPublishLog({
+        contentId: gcId,
+        platform: rec.platform,
+        status: rec.status,
+        lines: rec.lines || [],
+        error: rec.error ?? null,
+        url: rec.url ?? null,
+        postId: rec.postId ?? null,
+        startedAt: rec.startedAt ?? null,
+        finishedAt: rec.finishedAt ?? null,
+        updatedAt: nowIso(),
+      });
+    } catch (err) {
+      this.logger.warn(
+        `persist publish log failed gc=${gcId} platform=${rec.platform}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
+  getPlatformPublishLog(gcId: string, platform: string) {
+    const row = getDb().select().from(schema.generatedContent).where(eq(schema.generatedContent.id, gcId)).get();
+    if (!row) notFound('生成内容不存在');
+    const key = String(platform || '').trim();
+    if (!key) badRequest('缺少平台');
+    // 发布中优先返回内存/DB 进度；否则读独立落盘日志
+    const live = parsePublishResults(row.publishResults).find((r) => r.platform === key);
+    if (live && (row.publishStatus === 'publishing' || live.status === 'running' || live.lines.length > 0)) {
+      return {
+        contentId: gcId,
+        platform: key,
+        status: live.status,
+        lines: live.lines,
+        error: live.error ?? null,
+        url: live.url ?? null,
+        postId: live.postId ?? null,
+        startedAt: live.startedAt ?? null,
+        finishedAt: live.finishedAt ?? null,
+        updatedAt: row.updatedAt,
+        source: 'live' as const,
+      };
+    }
+    const stored = loadPlatformPublishLog(gcId, key);
+    if (!stored) {
+      return {
+        contentId: gcId,
+        platform: key,
+        status: live?.status ?? 'pending',
+        lines: live?.lines ?? [],
+        error: live?.error ?? null,
+        url: live?.url ?? null,
+        postId: live?.postId ?? null,
+        startedAt: live?.startedAt ?? null,
+        finishedAt: live?.finishedAt ?? null,
+        updatedAt: row.updatedAt,
+        source: live ? ('live' as const) : ('empty' as const),
+      };
+    }
+    return { ...stored, source: 'stored' as const };
+  }
+
+  private writePublishResults(gcId: string, results: PlatformPublishRecord[], extra?: {
+    publishStatus?: string;
+    publishedAt?: string | null;
+  }) {
+    const now = nowIso();
+    getDb()
+      .update(schema.generatedContent)
+      .set({
+        publishResults: toJson(results),
+        ...(extra?.publishStatus != null ? { publishStatus: extra.publishStatus } : {}),
+        ...(extra && Object.prototype.hasOwnProperty.call(extra, 'publishedAt')
+          ? { publishedAt: extra.publishedAt ?? null }
+          : {}),
+        updatedAt: now,
+      })
+      .where(eq(schema.generatedContent.id, gcId))
+      .run();
+  }
+
+  private summarizePublishStatus(results: PlatformPublishRecord[]): {
+    publishStatus: 'published' | 'partial_failed' | 'failed';
+    publishedAt: string | null;
+  } {
+    const terminal = results.filter((r) => r.status !== 'pending' && r.status !== 'running');
+    const successCount = terminal.filter((r) => r.status === 'success').length;
+    const failCount = terminal.filter((r) => r.status === 'failed' || r.status === 'skipped').length;
+    if (successCount > 0 && failCount === 0) {
+      return { publishStatus: 'published', publishedAt: nowIso() };
+    }
+    if (successCount > 0 && failCount > 0) {
+      return { publishStatus: 'partial_failed', publishedAt: nowIso() };
+    }
+    return { publishStatus: 'failed', publishedAt: null };
+  }
+
+  /**
+   * 入队浏览器发布（CAS → publishing）。opencli 在 worker 中执行。
+   */
+  async startBrowserPublish(
+    gcId: string,
+    body: { accountGroupId?: string; platforms?: string[] },
+  ) {
+    if (isQueueDisabled()) badRequest('任务队列未启用，无法发布');
+
+    const row = getDb().select().from(schema.generatedContent).where(eq(schema.generatedContent.id, gcId)).get();
+    if (!row) notFound('生成内容不存在');
+    if (row.publishStatus === 'publishing') badRequest('正在发布中，请勿重复操作');
+    if (row.status !== 'completed') badRequest('内容尚未生成完成，无法发布');
+
+    const accountGroupId = String(body.accountGroupId || row.accountGroupId || '').trim();
+    if (!accountGroupId) badRequest('请先选择账号分组');
+
+    const platformsThisRound = normalizePlatforms(
+      body.platforms?.length ? body.platforms : row.platforms,
+    );
+    if (platformsThisRound.length === 0) badRequest('请至少选择一个平台');
+
+    // 自动审核通过（与旧前端 ensureApproved 一致）
+    const reviewStatus = row.reviewStatus === 'rejected' ? row.reviewStatus : 'approved';
+    if (row.reviewStatus === 'rejected') badRequest('内容已拒绝，无法发布');
+
+    // 保留往轮其他社媒的状态/日志；仅重置本轮选中平台
+    const prevResults = parsePublishResults(row.publishResults);
+    const thisRoundSet = new Set(platformsThisRound);
+    const kept = prevResults.filter((r) => !thisRoundSet.has(r.platform));
+    const resetThisRound: PlatformPublishRecord[] = platformsThisRound.map((platform) => ({
+      platform,
+      status: 'pending',
+      lines: [],
+      error: null,
+      url: null,
+      postId: null,
+      startedAt: null,
+      finishedAt: null,
+    }));
+    const publishResults = [...kept, ...resetThisRound];
+
+    // platforms 字段取并集，避免本轮少选把历史平台从帖子配置里抹掉
+    const platformsUnion = normalizePlatforms([
+      ...normalizePlatforms(row.platforms),
+      ...platformsThisRound,
+    ]);
+
+    const now = nowIso();
+    getDb()
+      .update(schema.generatedContent)
+      .set({
+        accountGroupId,
+        platforms: toJson(platformsUnion),
+        reviewStatus,
+        publishStatus: 'publishing',
+        publishResults: toJson(publishResults),
+        updatedAt: now,
+      })
+      .where(eq(schema.generatedContent.id, gcId))
+      .run();
+
+    try {
+      const job = await this.jobs.enqueue(
+        JOB_NAMES.SOCIAL_PUBLISH,
+        { generatedContentId: gcId },
+        {
+          jobId: `social-publish-${gcId}`,
+          attempts: 1,
+          removeOnComplete: true,
+          removeOnFail: true,
+        },
+      );
+      if (!job?.id || String(job.id).startsWith('noop-')) {
+        const failed = publishResults.map((r) =>
+          thisRoundSet.has(r.platform)
+            ? { ...r, status: 'failed' as const, error: '任务队列未就绪', finishedAt: nowIso() }
+            : r,
+        );
+        const summary = this.summarizePublishStatus(failed);
+        this.writePublishResults(gcId, failed, {
+          publishStatus: summary.publishStatus,
+          publishedAt: summary.publishedAt ?? row.publishedAt,
+        });
+        badRequest('任务队列未就绪，无法发布');
+      }
+      getDb()
+        .update(schema.generatedContent)
+        .set({ taskId: String(job.id), updatedAt: nowIso() })
+        .where(eq(schema.generatedContent.id, gcId))
+        .run();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const failed = publishResults.map((r) =>
+        thisRoundSet.has(r.platform)
+          ? {
+              ...r,
+              status: 'failed' as const,
+              error: `入队失败: ${msg}`.slice(0, 500),
+              finishedAt: nowIso(),
+            }
+          : r,
+      );
+      const summary = this.summarizePublishStatus(failed);
+      this.writePublishResults(gcId, failed, {
+        publishStatus: summary.publishStatus,
+        publishedAt: summary.publishedAt ?? row.publishedAt,
+      });
+      badRequest(`发布任务入队失败: ${msg}`.slice(0, 500));
+    }
+
+    return this.getGenerated(gcId);
+  }
+
+  /**
+   * Worker 执行体：顺序 opencli publish，进度写入 publishResults，finally 退出 publishing。
+   */
+  async executeBrowserPublish(gcId: string) {
+    const row = getDb().select().from(schema.generatedContent).where(eq(schema.generatedContent.id, gcId)).get();
+    if (!row) {
+      this.logger.warn(`executeBrowserPublish: gc ${gcId} missing`);
+      return { skipped: true, reason: 'missing' };
+    }
+    if (row.publishStatus !== 'publishing') {
+      this.logger.warn(`executeBrowserPublish: gc ${gcId} status=${row.publishStatus}, skip`);
+      return { skipped: true, reason: 'not_publishing' };
+    }
+
+    let results = parsePublishResults(row.publishResults);
+    if (results.length === 0) {
+      results = normalizePlatforms(row.platforms).map((platform) => ({
+        platform,
+        status: 'pending' as const,
+        lines: [],
+        error: null,
+        url: null,
+        postId: null,
+        startedAt: null,
+        finishedAt: null,
+      }));
+    }
+
+    const accountGroupId = String(row.accountGroupId || '').trim();
+    const text = buildPublishContentText(row.title, row.textContent);
+    const imagePath = this.resolveMediaLocalPath(row.imageUrl);
+    const videoPath = this.resolveMediaLocalPath(row.videoUrl);
+
+    const flushThrottle = new Map<string, number>();
+    const appendLine = (platform: string, line: string) => {
+      const idx = results.findIndex((r) => r.platform === platform);
+      if (idx < 0) return;
+      const rec = results[idx]!;
+      rec.lines = [...rec.lines, line].slice(-PUBLISH_LINES_MAX);
+      results[idx] = rec;
+      const now = Date.now();
+      const last = flushThrottle.get(platform) || 0;
+      if (now - last >= 300) {
+        flushThrottle.set(platform, now);
+        this.writePublishResults(gcId, results);
+      }
+    };
+
+    try {
+      if (!accountGroupId) {
+        results = results.map((r) =>
+          r.status === 'pending' || r.status === 'running'
+            ? {
+                ...r,
+                status: 'failed' as const,
+                error: r.error || '缺少账号分组',
+                finishedAt: nowIso(),
+              }
+            : r,
+        );
+        for (const rec of results) {
+          if (rec.status === 'failed') this.persistPlatformPublishLog(gcId, rec);
+        }
+      } else if (!text.trim()) {
+        results = results.map((r) =>
+          r.status === 'pending' || r.status === 'running'
+            ? {
+                ...r,
+                status: 'failed' as const,
+                error: r.error || '正文为空，无法发布',
+                finishedAt: nowIso(),
+              }
+            : r,
+        );
+        for (const rec of results) {
+          if (rec.status === 'failed') this.persistPlatformPublishLog(gcId, rec);
+        }
+      } else {
+        for (let i = 0; i < results.length; i++) {
+          const rec = results[i]!;
+          if (rec.status === 'success' || rec.status === 'failed' || rec.status === 'skipped') continue;
+
+          const platform = rec.platform;
+          const startedAt = nowIso();
+          results[i] = { ...rec, status: 'running', startedAt, error: null };
+          this.writePublishResults(gcId, results);
+
+          const needsImages = platform === 'instagram';
+          const needsVideos = platform === 'tiktok' || platform === 'youtube';
+          const images: string[] = imagePath ? [imagePath] : [];
+          const videos: string[] = videoPath ? [videoPath] : [];
+
+          if (needsImages && images.length === 0) {
+            results[i] = {
+              ...results[i]!,
+              status: 'failed',
+              error: 'Instagram 发布需要图片',
+              finishedAt: nowIso(),
+            };
+            this.writePublishResults(gcId, results);
+            this.persistPlatformPublishLog(gcId, results[i]!);
+            continue;
+          }
+          if (needsVideos && videos.length === 0) {
+            results[i] = {
+              ...results[i]!,
+              status: 'failed',
+              error: `${platform === 'tiktok' ? 'TikTok' : 'YouTube'} 发布需要视频`,
+              finishedAt: nowIso(),
+            };
+            this.writePublishResults(gcId, results);
+            this.persistPlatformPublishLog(gcId, results[i]!);
+            continue;
+          }
+
+          try {
+            const publishOpts: {
+              text: string;
+              images?: string[];
+              videos?: string[];
+              onLine: (line: string) => void;
+            } = {
+              text,
+              onLine: (line) => appendLine(platform, line),
+            };
+            if (images.length && (platform === 'linkedin' || platform === 'x' || platform === 'twitter' || platform === 'facebook' || platform === 'instagram')) {
+              publishOpts.images = images;
+            }
+            if (videos.length && (platform === 'facebook' || platform === 'tiktok' || platform === 'youtube')) {
+              publishOpts.videos = videos;
+            }
+            // linkedin/x 仅支持 images；有视频无图时不传 videos
+
+            const outcome = await this.browser.publish(accountGroupId, platform, publishOpts);
+            if (outcome.ok) {
+              results[i] = {
+                ...results[i]!,
+                status: 'success',
+                url: outcome.url ?? null,
+                postId: outcome.postId ?? null,
+                error: null,
+                finishedAt: nowIso(),
+              };
+            } else {
+              results[i] = {
+                ...results[i]!,
+                status: 'failed',
+                url: outcome.url ?? null,
+                postId: outcome.postId ?? null,
+                error: (outcome.error || '发布失败').slice(0, 800),
+                finishedAt: nowIso(),
+              };
+              if (outcome.error) appendLine(platform, `错误: ${outcome.error}`);
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            results[i] = {
+              ...results[i]!,
+              status: 'failed',
+              error: msg.slice(0, 800),
+              finishedAt: nowIso(),
+            };
+            appendLine(platform, `错误: ${msg}`);
+          }
+          this.writePublishResults(gcId, results);
+          this.persistPlatformPublishLog(gcId, results[i]!);
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.error(`executeBrowserPublish ${gcId}: ${msg}`);
+      results = results.map((r) =>
+        r.status === 'pending' || r.status === 'running'
+          ? { ...r, status: 'failed', error: r.error || msg.slice(0, 800), finishedAt: nowIso() }
+          : r,
+      );
+    } finally {
+      // 仍 running/pending 的收尾为 failed，避免卡在 publishing
+      results = results.map((r) =>
+        r.status === 'pending' || r.status === 'running'
+          ? { ...r, status: 'failed', error: r.error || '发布中断', finishedAt: nowIso() }
+          : r,
+      );
+      const summary = this.summarizePublishStatus(results);
+      // 若已有成功平台且 DB 里早有 publishedAt，保留首次成功时间
+      let publishedAt = summary.publishedAt;
+      if (summary.publishStatus !== 'failed') {
+        const existingPublishedAt = row.publishedAt;
+        if (existingPublishedAt) publishedAt = existingPublishedAt;
+      }
+      this.writePublishResults(gcId, results, {
+        publishStatus: summary.publishStatus,
+        publishedAt,
+      });
+      for (const rec of results) {
+        if (rec.status === 'success' || rec.status === 'failed' || rec.status === 'skipped') {
+          this.persistPlatformPublishLog(gcId, rec);
+        }
+      }
+    }
+
+    return { ok: true, id: gcId, publishStatus: this.getGenerated(gcId).publishStatus };
   }
 
   calendar(start?: string, end?: string) {
@@ -1469,13 +2355,27 @@ export class SocialService {
           .limit(500)
           .all();
 
-    const coveredPromptIds = new Set(
-      generatedRows.map((g) => g.promptId).filter((id): id is string => Boolean(id)),
-    );
+    // 覆盖判定不能只看「落在当前日期窗内」的成稿：成稿 scheduledAt 若与提示词不一致
+    // （或日期字符串格式导致窗过滤漏掉），提示词仍会被合成 prompt: 伪帖，点击只能进活动页。
+    const promptIds = promptRows.map((p) => p.id);
+    const linkedPromptIds =
+      promptIds.length > 0
+        ? db
+            .select({ promptId: schema.generatedContent.promptId })
+            .from(schema.generatedContent)
+            .where(inArray(schema.generatedContent.promptId, promptIds))
+            .all()
+            .map((r) => r.promptId)
+            .filter((id): id is string => Boolean(id))
+        : [];
+    const coveredPromptIds = new Set([
+      ...generatedRows.map((g) => g.promptId).filter((id): id is string => Boolean(id)),
+      ...linkedPromptIds,
+    ]);
 
     const generatedContents = [
-      ...generatedRows.map((g) => ({ ...g, platforms: normalizePlatforms(g.platforms) })),
-      // 未生成成稿的排期提示词也要出现在日历上（前端只消费 generatedContents）
+      ...generatedRows.map((g) => this.mapGeneratedRow(g)),
+      // 尚未有成稿的排期提示词也出现在日历上（前端只消费 generatedContents）
       ...promptRows
         .filter((p) => p.scheduledAt && !coveredPromptIds.has(p.id))
         .map((p) => ({
@@ -1495,6 +2395,7 @@ export class SocialService {
           error: p.error,
           publishStatus: 'unpublished',
           publishedAt: null,
+          publishResults: [],
           createdAt: p.createdAt,
           updatedAt: p.updatedAt,
           durationSec: p.durationSec,

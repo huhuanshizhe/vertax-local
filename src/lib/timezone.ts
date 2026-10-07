@@ -58,3 +58,20 @@ export function formatDateInAppTimeZone(date: Date): string {
   const day = parts.find((p) => p.type === "day")!.value;
   return `${year}-${month}-${day}`;
 }
+
+/**
+ * 自动发布过期：仍未发布，且计划发布日早于今天（APP_TIMEZONE 自然日）。
+ * 与后端 scanDueBrowserPublish「仅当天排期可入队」对齐，仅用于前端展示。
+ */
+export function isAutoPublishExpired(opts: {
+  publishStatus?: string | null;
+  scheduledAt?: string | null;
+  now?: Date;
+}): boolean {
+  if (opts.publishStatus !== "unpublished") return false;
+  if (!opts.scheduledAt) return false;
+  const scheduled = new Date(opts.scheduledAt);
+  if (!Number.isFinite(scheduled.getTime())) return false;
+  const now = opts.now ?? new Date();
+  return formatDateInAppTimeZone(scheduled) < formatDateInAppTimeZone(now);
+}

@@ -556,7 +556,11 @@ export class SocialBrowserService {
 
   private async spawnOpencli(
     args: string[],
-    opts?: { trackKey?: string },
+    opts?: {
+      trackKey?: string;
+      onStdoutChunk?: (chunk: string) => void;
+      onStderrChunk?: (chunk: string) => void;
+    },
   ): Promise<{ ok: boolean; cancelled: boolean; stdout: string; stderr: string; exitCode: number | null }> {
     const mainJs = resolveOpencliMain();
     const trackKey = opts?.trackKey;
@@ -577,10 +581,14 @@ export class SocialBrowserService {
       let stdout = '';
       let stderr = '';
       child.stdout?.on('data', (d) => {
-        stdout += String(d);
+        const chunk = String(d);
+        stdout += chunk;
+        opts?.onStdoutChunk?.(chunk);
       });
       child.stderr?.on('data', (d) => {
-        stderr += String(d);
+        const chunk = String(d);
+        stderr += chunk;
+        opts?.onStderrChunk?.(chunk);
       });
       child.on('error', (err) => {
         if (trackKey && this.opencliProcs.get(trackKey) === child) this.opencliProcs.delete(trackKey);
@@ -604,6 +612,184 @@ export class SocialBrowserService {
         });
       });
     });
+  }
+
+  /** 将 chunk 按行切分，保留不完整尾行；过滤 [verbose] */
+  private makeLineSplitter(onLine: (line: string) => void): {
+    feed: (chunk: string) => void;
+    flush: () => void;
+  } {
+    let buf = '';
+    const emit = (raw: string) => {
+      const line = raw.trimEnd();
+      if (!line) return;
+      if (line.startsWith('[verbose]')) return;
+      onLine(line);
+    };
+    return {
+      feed: (chunk: string) => {
+        buf += chunk;
+        const parts = buf.split(/\r?\n/);
+        buf = parts.pop() ?? '';
+        for (const raw of parts) emit(raw);
+      },
+      flush: () => {
+        if (!buf) return;
+        emit(buf);
+        buf = '';
+      },
+    };
+  }
+
+  private parseOpencliPublishResult(stdout: string): {
+    success: boolean;
+    status?: string;
+    url?: string | null;
+    postId?: string | null;
+    message?: string;
+  } {
+    const text = String(stdout || '').trim();
+    let data: unknown = null;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i]!;
+        if (!line.startsWith('{') && !line.startsWith('[')) continue;
+        try {
+          data = JSON.parse(line);
+          break;
+        } catch {
+          /* continue */
+        }
+      }
+    }
+    if (!data) {
+      return { success: false, message: text.slice(0, 500) || 'opencli 无输出' };
+    }
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row || typeof row !== 'object') {
+      return { success: false, message: '无法解析 opencli 发布结果' };
+    }
+    const obj = row as Record<string, unknown>;
+    const status = String(obj.status || '').toLowerCase();
+    const url = obj.url != null ? String(obj.url) : null;
+    const postId =
+      obj.post_id != null
+        ? String(obj.post_id)
+        : obj.postId != null
+          ? String(obj.postId)
+          : null;
+    const success =
+      status === 'published' ||
+      status === 'success' ||
+      status === 'ok' ||
+      Boolean(url && status !== 'failed' && status !== 'error');
+    return { success, status: status || undefined, url, postId };
+  }
+
+  /**
+   * 浏览器发布：opencli --cdp-endpoint <cdp> <site> publish … -f json（不加 -v）
+   */
+  async publish(
+    groupId: string,
+    platformRaw: string,
+    opts: {
+      text: string;
+      images?: string[];
+      videos?: string[];
+      onLine?: (line: string) => void;
+    },
+  ): Promise<{
+    ok: boolean;
+    cancelled: boolean;
+    url?: string | null;
+    postId?: string | null;
+    status?: string;
+    error?: string;
+    stdout: string;
+    stderr: string;
+  }> {
+    const platform = assertBrowserPlatform(platformRaw);
+    const binding = this.requireBinding(groupId, platform);
+    const trackKey = this.opencliAuthKey(groupId, platform);
+    this.opencliCancelKeys.delete(trackKey);
+    try {
+      const cdp = await this.ensureProfileCdp(binding.profileId!, { cancelKey: trackKey });
+      const site = mapPlatformToOpencli(platform);
+      const args: string[] = ['--cdp-endpoint', cdp, site, 'publish'];
+      const text = String(opts.text || '').trim();
+      if (text) args.push(text);
+      const images = (opts.images || []).map((p) => String(p || '').trim()).filter(Boolean);
+      const videos = (opts.videos || []).map((p) => String(p || '').trim()).filter(Boolean);
+      if (images.length) args.push('--images', images.join(','));
+      if (videos.length) args.push('--videos', videos.join(','));
+      args.push('--format', 'json');
+
+      const onLine = opts.onLine;
+      let stdoutSplitter: { feed: (c: string) => void; flush: () => void } | undefined;
+      let stderrSplitter: { feed: (c: string) => void; flush: () => void } | undefined;
+      if (onLine) {
+        const emitProgress = (line: string) => {
+          const t = line.trim();
+          if (!t) return;
+          if (t.startsWith('{') || t.startsWith('[')) return; // 终态 JSON 不进审计进度
+          onLine(t);
+        };
+        stdoutSplitter = this.makeLineSplitter(emitProgress);
+        stderrSplitter = this.makeLineSplitter(emitProgress);
+      }
+
+      const result = await this.spawnOpencli(args, {
+        trackKey,
+        onStdoutChunk: stdoutSplitter ? (c) => stdoutSplitter!.feed(c) : undefined,
+        onStderrChunk: stderrSplitter ? (c) => stderrSplitter!.feed(c) : undefined,
+      });
+      stdoutSplitter?.flush();
+      stderrSplitter?.flush();
+
+      if (result.cancelled || this.isOpencliCancelled(trackKey)) {
+        return {
+          ok: false,
+          cancelled: true,
+          error: '已取消',
+          stdout: result.stdout,
+          stderr: result.stderr,
+        };
+      }
+
+      const parsed = this.parseOpencliPublishResult(result.stdout);
+      if (parsed.success) {
+        return {
+          ok: true,
+          cancelled: false,
+          url: parsed.url,
+          postId: parsed.postId,
+          status: parsed.status,
+          stdout: result.stdout,
+          stderr: result.stderr,
+        };
+      }
+      const detail =
+        result.stderr?.trim() ||
+        parsed.message ||
+        (result.ok ? '发布未成功' : `opencli publish 失败 (exit ${result.exitCode})`);
+      return {
+        ok: false,
+        cancelled: false,
+        url: parsed.url,
+        postId: parsed.postId,
+        status: parsed.status,
+        error: detail.slice(0, 800),
+        stdout: result.stdout,
+        stderr: result.stderr,
+      };
+    } finally {
+      this.opencliCancelKeys.delete(trackKey);
+      const child = this.opencliProcs.get(trackKey);
+      if (child) this.opencliProcs.delete(trackKey);
+    }
   }
 
   /** 取消进行中的 login/whoami（杀掉 opencli spawn；等待 CDP 时也会中断） */

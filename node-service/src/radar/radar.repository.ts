@@ -1,7 +1,7 @@
 import { desc, eq, inArray, or } from 'drizzle-orm';
 import { getDb, getSqlite, schema } from '../db/index.js';
 import { candidateIdLookupKeys, newId32, normalizeCandidateId } from '../common/ids.js';
-import { formatAppIso, nowIso, parseJson, toJson } from '../common/json.js';
+import { formatAppIso, nowIso, parseAppDate, parseJson, toJson } from '../common/json.js';
 import { isDiscoveryEnabled, setDiscoveryEnabled } from '../common/task-guard.js';
 import {
   buildCandidateIdentity,
@@ -741,17 +741,99 @@ export function patchDiscoverySettings(
   const settings = getOrCreateSettings(profileKey);
   const db = getDb();
   const now = nowIso();
+  let interval = settings.discoveryIntervalMinutes ?? 30;
   if (patch.intervalMinutes != null) {
     const floor = 30;
-    const interval = Math.max(floor, Math.min(1440, Math.floor(patch.intervalMinutes)));
+    interval = Math.max(floor, Math.min(1440, Math.floor(patch.intervalMinutes)));
     db.update(schema.pyRadarDiscoverySettings)
       .set({ discoveryIntervalMinutes: interval, updatedAt: now })
+      .where(eq(schema.pyRadarDiscoverySettings.id, settings.id))
+      .run();
+  }
+  // 与 Python 一致：改间隔且已开启、未在跑时，重算下次发现时间 = 现在 + 新间隔（不会立刻到期）
+  if (patch.intervalMinutes != null && isDiscoveryEnabled() && !settings.discoveryLockToken) {
+    const nextRunAt = computeNextDiscoveryRunAt(interval);
+    db.update(schema.pyRadarDiscoverySettings)
+      .set({ discoveryNextRunAt: nextRunAt, updatedAt: now })
       .where(eq(schema.pyRadarDiscoverySettings.id, settings.id))
       .run();
   }
   return getOrCreateSettings(profileKey);
 }
 
-export function computeNextDiscoveryRunAt(intervalMinutes: number): string {
-  return formatAppIso(new Date(Date.now() + intervalMinutes * 60_000));
+export function computeNextDiscoveryRunAt(
+  intervalMinutes: number,
+  opts?: { fromTime?: Date | string | null; extraDelayMs?: number },
+): string {
+  let base = Date.now();
+  if (opts?.fromTime != null) {
+    if (opts.fromTime instanceof Date) {
+      base = Number.isFinite(opts.fromTime.getTime()) ? opts.fromTime.getTime() : Date.now();
+    } else {
+      base = parseAppDate(opts.fromTime)?.getTime() ?? Date.now();
+    }
+  }
+  const extra = Math.max(0, opts?.extraDelayMs ?? 0);
+  return formatAppIso(new Date(base + Math.max(1, intervalMinutes) * 60_000 + extra));
+}
+
+/** 扫描器：是否已到 discovery_next_run_at（无下次时间则不跑）。 */
+export function dueForDiscovery(
+  settings: typeof schema.pyRadarDiscoverySettings.$inferSelect = getOrCreateSettings(),
+): boolean {
+  if (!isDiscoveryEnabled()) return false;
+  if (settings.discoveryLockToken && settings.discoveryLockedAt) {
+    const lockedAt = Date.parse(settings.discoveryLockedAt);
+    if (Number.isFinite(lockedAt) && Date.now() - lockedAt < DISCOVERY_LOCK_TTL_MINUTES * 60_000) {
+      return false;
+    }
+  }
+  if (!settings.discoveryNextRunAt) return false;
+  const next = parseAppDate(settings.discoveryNextRunAt);
+  if (!next) return false;
+  return next.getTime() <= Date.now();
+}
+
+/**
+ * 启动时重置下次发现时间（对齐 Python reset_discovery_next_run_on_startup）。
+ * extraDelayMs：在间隔之外的启动锚点（默认配合 SCHEDULER_STARTUP_DELAY_MS）。
+ */
+export function resetDiscoveryNextRunOnStartup(opts?: {
+  profileKey?: string;
+  extraDelayMs?: number;
+}): { reset: boolean; nextRunAt: string | null } {
+  const settings = getOrCreateSettings(opts?.profileKey ?? 'default');
+  if (!isDiscoveryEnabled()) return { reset: false, nextRunAt: settings.discoveryNextRunAt };
+  if (settings.discoveryLockToken) return { reset: false, nextRunAt: settings.discoveryNextRunAt };
+
+  const interval = settings.discoveryIntervalMinutes ?? 30;
+  const nextRunAt = computeNextDiscoveryRunAt(interval, {
+    extraDelayMs: opts?.extraDelayMs ?? 0,
+  });
+  getDb()
+    .update(schema.pyRadarDiscoverySettings)
+    .set({ discoveryNextRunAt: nextRunAt, updatedAt: nowIso() })
+    .where(eq(schema.pyRadarDiscoverySettings.id, settings.id))
+    .run();
+  return { reset: true, nextRunAt };
+}
+
+/** 开关发现任务时同步 discovery_next_run_at（对齐 Python _sync_discovery_next_run）。 */
+export function syncDiscoveryNextRunAfterFlagChange(previousEnabled: boolean, nowEnabled: boolean) {
+  const settings = getOrCreateSettings();
+  const db = getDb();
+  if (nowEnabled) {
+    if (!previousEnabled || (!settings.discoveryNextRunAt && !settings.discoveryLockToken)) {
+      const nextRunAt = computeNextDiscoveryRunAt(settings.discoveryIntervalMinutes ?? 30);
+      db.update(schema.pyRadarDiscoverySettings)
+        .set({ discoveryNextRunAt: nextRunAt, updatedAt: nowIso() })
+        .where(eq(schema.pyRadarDiscoverySettings.id, settings.id))
+        .run();
+    }
+  } else {
+    db.update(schema.pyRadarDiscoverySettings)
+      .set({ discoveryNextRunAt: null, updatedAt: nowIso() })
+      .where(eq(schema.pyRadarDiscoverySettings.id, settings.id))
+      .run();
+  }
 }

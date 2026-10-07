@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   AlertCircle,
   AlertTriangle,
@@ -35,6 +35,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { isAutoPublishExpired } from "@/lib/timezone";
 import {
   getCampaign,
   getCampaignResources,
@@ -195,7 +196,10 @@ function PromptCard({
   onGenerateNow,
   onRegenerateContent,
   isOperating,
-  isGeneratingContent,
+  /** 关联帖子正在 worker 生成中 */
+  isLinkedContentRunning,
+  /** 活动已结束：只读 */
+  readOnly,
   generated,
   onScrollToContent,
 }: {
@@ -218,17 +222,50 @@ function PromptCard({
   onGenerateNow: (id: string) => void;
   onRegenerateContent: (id: string) => void;
   isOperating: boolean;
-  isGeneratingContent?: boolean;
+  isLinkedContentRunning?: boolean;
+  readOnly?: boolean;
   generated?: boolean;
   onScrollToContent?: (promptId: string) => void;
 }) {
   const typeLabel = CONTENT_TYPE_LABELS[prompt.contentType] || prompt.contentType;
   const isGenerating = prompt.status === "generating" || prompt.status === "processing";
   const isFailed = prompt.status === "failed";
-  const canEditBody = !isGenerating && !isFailed;
-  const canGenerateNow = !generated && !isGenerating && !isFailed && prompt.status === "completed";
-  const canRegenerateContent = Boolean(generated) && !isGenerating && !isFailed;
-  const canRegeneratePrompt = !isGenerating && !isFailed;
+  const contentStatus =
+    prompt.contentStatus ||
+    (generated || prompt.generated ? "completed" : "pending");
+  const isContentGenerating =
+    contentStatus === "generating" || Boolean(isLinkedContentRunning);
+  const contentDone = contentStatus === "completed" || Boolean(generated);
+  const contentFailed = contentStatus === "failed";
+  const { showUpcomingGenerate, showExpiredGenerate } = (() => {
+    if (contentStatus !== "pending" || !prompt.scheduledAt) {
+      return { showUpcomingGenerate: false, showExpiredGenerate: false };
+    }
+    const scheduledMs = new Date(prompt.scheduledAt).getTime();
+    if (!Number.isFinite(scheduledMs)) {
+      return { showUpcomingGenerate: false, showExpiredGenerate: false };
+    }
+    const nowMs = Date.now();
+    if (nowMs > scheduledMs) {
+      return { showUpcomingGenerate: false, showExpiredGenerate: true };
+    }
+    if (nowMs >= scheduledMs - 3 * 24 * 60 * 60 * 1000) {
+      return { showUpcomingGenerate: true, showExpiredGenerate: false };
+    }
+    return { showUpcomingGenerate: false, showExpiredGenerate: false };
+  })();
+  const locked = Boolean(readOnly);
+  const canEditBody = !locked && !isGenerating && !isFailed;
+  const canGenerateNow =
+    !locked &&
+    !isGenerating &&
+    !isFailed &&
+    !isContentGenerating &&
+    prompt.status === "completed" &&
+    (contentStatus === "pending" || contentStatus === "failed");
+  const canRegenerateContent =
+    !locked && contentDone && !isGenerating && !isFailed && !isContentGenerating;
+  const canRegeneratePrompt = !locked && !isGenerating && !isFailed && !isContentGenerating;
   const isVideoPost = prompt.contentType === "video_post" || prompt.videoPrompt != null;
 
   // Inline edit for prompt body
@@ -264,35 +301,19 @@ function PromptCard({
     (draftScheduledAt || null) !== (prompt.scheduledAt || null) ||
     !platformsEqual(draftPlatforms, committedPlatforms);
 
-  // Platform dropdown: pending state mirrors draft; ESC discards dropdown edits
+  // 发布到：点击即写入 draft（与发布时间 onChange 一致），无需等失焦
   const [showPlatformDropdown, setShowPlatformDropdown] = useState(false);
-  const [pendingPlatforms, setPendingPlatforms] = useState<string[]>([]);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
 
-  const handlePlatformDropdownOpen = () => {
-    setPendingPlatforms([...draftPlatforms]);
-    setShowPlatformDropdown(true);
-  };
-
-  const handlePlatformDropdownClose = (apply: boolean) => {
-    if (apply) {
-      setDraftPlatforms([...pendingPlatforms]);
-    }
-    setShowPlatformDropdown(false);
-  };
-
-  // Close on outside click (apply), ESC (discard)
   useEffect(() => {
     if (!showPlatformDropdown) return;
     const handleClickOutside = (e: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        handlePlatformDropdownClose(true);
+        setShowPlatformDropdown(false);
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        handlePlatformDropdownClose(false);
-      }
+      if (e.key === "Escape") setShowPlatformDropdown(false);
     };
     document.addEventListener("mousedown", handleClickOutside);
     document.addEventListener("keydown", handleEsc);
@@ -300,11 +321,11 @@ function PromptCard({
       document.removeEventListener("mousedown", handleClickOutside);
       document.removeEventListener("keydown", handleEsc);
     };
-  }, [showPlatformDropdown, pendingPlatforms]);
+  }, [showPlatformDropdown]);
 
-  const togglePendingPlatform = (platform: string) => {
-    setPendingPlatforms((prev) =>
-      prev.includes(platform) ? prev.filter((p) => p !== platform) : [...prev, platform]
+  const toggleDraftPlatform = (platform: string) => {
+    setDraftPlatforms((prev) =>
+      prev.includes(platform) ? prev.filter((p) => p !== platform) : [...prev, platform],
     );
   };
 
@@ -375,8 +396,7 @@ function PromptCard({
     }
   };
 
-  const displayPlatforms = showPlatformDropdown ? pendingPlatforms : draftPlatforms;
-  const selectedPlatformCount = displayPlatforms.length;
+  const selectedPlatformCount = draftPlatforms.length;
 
   return (
     <div className="rounded-xl border border-[#E8E0D0] bg-white p-4">
@@ -387,7 +407,7 @@ function PromptCard({
           </span>
           {isGenerating && (
             <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-600">
-              <Loader2 size={10} className="animate-spin" /> 生成中
+              <Loader2 size={10} className="animate-spin" /> 提示词生成中
             </span>
           )}
           {isFailed && (
@@ -395,33 +415,60 @@ function PromptCard({
               失败
             </span>
           )}
+          {!isGenerating && !isFailed && isContentGenerating && (
+            <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700">
+              <Loader2 size={10} className="animate-spin" /> 内容生成中
+            </span>
+          )}
+          {!isGenerating && !isFailed && !isContentGenerating && contentFailed && (
+            <span className="inline-flex items-center rounded-md bg-red-50 px-2 py-0.5 text-xs font-medium text-red-600">
+              内容生成失败
+            </span>
+          )}
+          {!isGenerating && !isFailed && !isContentGenerating && showExpiredGenerate && (
+            <span className="inline-flex items-center rounded-md bg-red-50 px-2 py-0.5 text-xs font-medium text-red-600">
+              已过期
+            </span>
+          )}
+          {!isGenerating && !isFailed && !isContentGenerating && showUpcomingGenerate && (
+            <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
+              即将生成
+            </span>
+          )}
           {!isGenerating && !isFailed && (
             <>
-              <span className="text-xs text-slate-400">发布于</span>
+              <span className="text-xs text-slate-400">计划发布</span>
               <DateTimePicker
                 value={draftScheduledAt ?? undefined}
                 onChange={(v) => setDraftScheduledAt(v || null)}
                 mode="datetime"
                 placeholder="未设置"
                 className="w-56"
+                disabled={locked || isOperating}
               />
               <span className="text-xs text-slate-400">发布到</span>
               <div className="relative" ref={dropdownRef}>
                 <button
-                  onClick={handlePlatformDropdownOpen}
-                  className="inline-flex items-center gap-1 rounded-md border border-[#E8E0D0] bg-white px-2 py-0.5 text-xs text-slate-600 hover:bg-[#FCFAF7]"
+                  type="button"
+                  onClick={() => {
+                    if (locked || isOperating) return;
+                    setShowPlatformDropdown((v) => !v);
+                  }}
+                  disabled={locked || isOperating}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#E8E0D0] bg-white px-2 py-0.5 text-xs text-slate-600 hover:bg-[#FCFAF7] disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {selectedPlatformCount} 个平台
                   <ChevronDown size={10} />
                 </button>
-                {showPlatformDropdown && (
+                {showPlatformDropdown && !locked && (
                   <div className="absolute left-0 top-full mt-1 z-40 w-56 rounded-xl border border-[#E8E0D0] bg-white py-1.5 shadow-lg">
                     {availablePlatforms.map((p) => {
-                      const isSelected = pendingPlatforms.includes(p);
+                      const isSelected = draftPlatforms.includes(p);
                       return (
                         <button
                           key={p}
-                          onClick={() => togglePendingPlatform(p)}
+                          type="button"
+                          onClick={() => toggleDraftPlatform(p)}
                           className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left hover:bg-[#FCFAF7] transition-colors"
                         >
                           <PlatformIcon platform={p} size={20} />
@@ -448,7 +495,7 @@ function PromptCard({
           )}
         </div>
 
-        {!isGenerating && !isEditing && (
+        {!isGenerating && !isEditing && !locked && (
           <div className="flex items-center gap-1 shrink-0">
             {promptMetaDirty && (
               <>
@@ -489,7 +536,7 @@ function PromptCard({
                 立即生成
               </button>
             )}
-            {generated && (
+            {contentDone && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -505,11 +552,15 @@ function PromptCard({
             {canRegenerateContent && (
               <button
                 onClick={(e) => { e.stopPropagation(); onRegenerateContent(prompt.id); }}
-                disabled={isOperating}
+                disabled={isOperating || isContentGenerating}
                 className="inline-flex items-center gap-1 rounded-lg bg-[#0B1B2B] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#10263B] disabled:opacity-40 disabled:cursor-not-allowed mr-1"
-                title="重新生成关联帖子（覆盖原内容）"
+                title={
+                  isContentGenerating
+                    ? "关联帖子正在生成中"
+                    : "重新生成关联帖子（覆盖原内容）"
+                }
               >
-                <RefreshCw size={12} />
+                <RefreshCw size={12} className={isContentGenerating ? "animate-spin" : undefined} />
                 重新生成
               </button>
             )}
@@ -543,6 +594,19 @@ function PromptCard({
             </button>
           </div>
         )}
+        {contentDone && locked && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onScrollToContent?.(prompt.id);
+            }}
+            className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700"
+            title="跳转到关联帖子"
+          >
+            <Check size={10} /> 已生成
+          </button>
+        )}
       </div>
 
       {isGenerating ? (
@@ -554,6 +618,7 @@ function PromptCard({
       ) : isFailed ? (
         <div className="space-y-2">
           <p className="text-sm text-red-500">{prompt.error || "生成失败"}</p>
+          {!locked && (
           <button
             onClick={() => onRetry(prompt.id)}
             disabled={isOperating}
@@ -561,6 +626,7 @@ function PromptCard({
           >
             <RefreshCw size={12} /> 重试
           </button>
+          )}
         </div>
       ) : isEditing ? (
         <div className="space-y-3" onClick={(e) => e.stopPropagation()}>
@@ -675,7 +741,9 @@ function PromptCard({
 export default function CampaignDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [campaign, setCampaign] = useState<SocialCampaign | null>(null);
+  const [highlightPromptId, setHighlightPromptId] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [showAddPromptModal, setShowAddPromptModal] = useState(false);
   const [prompts, setPrompts] = useState<ContentPrompt[]>([]);
@@ -755,14 +823,18 @@ export default function CampaignDetailPage() {
   const [originalUseBrandProfile, setOriginalUseBrandProfile] = useState(false);
 
   const active = campaign ? isCampaignActive(campaign) : false;
+  /** 已结束：详情页只读（仅更换头图、删除活动可用） */
+  const isEnded = campaign?.status === "ended";
   const canEditScheduleDates =
-    !campaign?.status || campaign.status === "draft" || campaign.status === "pending";
+    !isEnded &&
+    (!campaign?.status || campaign.status === "draft" || campaign.status === "pending");
+  const canEditAccountGroup = !isEnded;
 
   // Check if schedule has unsaved changes
   const scheduleDirty =
     (canEditScheduleDates &&
       (editStartDate !== originalStartDate || editEndDate !== originalEndDate)) ||
-    editAccountGroupId !== originalAccountGroupId;
+    (canEditAccountGroup && editAccountGroupId !== originalAccountGroupId);
 
   const loadData = useCallback(async () => {
     if (!id) return;
@@ -822,8 +894,13 @@ export default function CampaignDetailPage() {
     try {
       const data = await getContentPrompts(id);
       setPrompts(data || []);
-      // 有 generating/processing 状态就继续轮询，否则停止
-      const hasGenerating = (data || []).some((p) => p.status === "generating" || p.status === "processing");
+      // 提示词文案生成中，或帖子内容生成中，继续轮询
+      const hasGenerating = (data || []).some(
+        (p) =>
+          p.status === "generating" ||
+          p.status === "processing" ||
+          p.contentStatus === "generating",
+      );
       if (!hasGenerating) {
         setIsPolling(false);
       }
@@ -832,29 +909,70 @@ export default function CampaignDetailPage() {
     }
   }, [id]);
 
-  // Load content prompts after campaign loads (for non-active campaigns)
+  // Load content prompts after campaign loads（进行中也要展示，否则改排期到今天后会空白）
   useEffect(() => {
-    if (campaign && !active) {
+    if (campaign) {
       void loadContentPrompts();
     }
-  }, [campaign, active, loadContentPrompts]);
+  }, [campaign, loadContentPrompts]);
 
   // Polling: refresh prompts every 5 seconds while generating
   useEffect(() => {
-    if (!isPolling || !campaign || active) return;
+    if (!isPolling || !campaign) return;
     const interval = setInterval(() => {
       void loadContentPrompts();
     }, 5000);
     return () => clearInterval(interval);
-  }, [isPolling, campaign, active, loadContentPrompts]);
+  }, [isPolling, campaign, loadContentPrompts]);
 
-  // Start polling if there are generating prompts
+  // Start polling if prompt text or content generation is in flight
   useEffect(() => {
-    const hasGenerating = prompts.some((p) => p.status === "generating" || p.status === "processing");
-    if (hasGenerating && !active) {
+    const hasGenerating = prompts.some(
+      (p) =>
+        p.status === "generating" ||
+        p.status === "processing" ||
+        p.contentStatus === "generating",
+    );
+    if (hasGenerating) {
       setIsPolling(true);
+      if (prompts.some((p) => p.contentStatus === "generating")) {
+        setIsPollingContent(true);
+        setIsGeneratingContent(true);
+      }
     }
-  }, [prompts, active]);
+  }, [prompts]);
+
+  // 日历未成稿项深链：?promptId= → 有成稿则打开预览，否则滚到提示词卡片
+  useEffect(() => {
+    const promptId = String(searchParams.get("promptId") || "").trim();
+    if (!promptId || !campaign) return;
+    if (prompts.length === 0 && generatedContents.length === 0) return;
+
+    const linked = generatedContents.find((g) => g.promptId === promptId && g.status === "completed");
+    if (linked) {
+      setPreviewContent(linked);
+      setHighlightContentId(linked.id);
+      setSearchParams((prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("promptId");
+        return next;
+      }, { replace: true });
+      return;
+    }
+
+    if (prompts.some((p) => p.id === promptId)) {
+      setHighlightPromptId(promptId);
+      requestAnimationFrame(() => {
+        const el = document.getElementById(`prompt-card-${promptId}`);
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+      setSearchParams((prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("promptId");
+        return next;
+      }, { replace: true });
+    }
+  }, [campaign, prompts, generatedContents, searchParams, setSearchParams]);
 
   // Load generated contents
   const loadGeneratedContents = useCallback(async () => {
@@ -862,41 +980,45 @@ export default function CampaignDetailPage() {
     try {
       const data = await getGeneratedContents(id);
       setGeneratedContents(data || []);
-      // 有 generating 状态就继续轮询，否则停止
+      // 同步刷新提示词 contentStatus（帖子生成中/结束）
+      void loadContentPrompts();
+      // 有 generating / publishing 就继续轮询，否则停止
       const hasGenerating = (data || []).some((gc) => gc.status === "generating");
-      if (!hasGenerating) {
+      const hasPublishing = (data || []).some((gc) => gc.publishStatus === "publishing");
+      if (!hasGenerating && !hasPublishing) {
         setIsPollingContent(false);
         setIsGeneratingContent(false);
       }
     } catch {
       // Silent fail for polling
     }
-  }, [id]);
+  }, [id, loadContentPrompts]);
 
-  // Load generated contents after campaign loads (for non-active campaigns)
+  // Load generated contents after campaign loads（进行中需审核/发布，必须拉取）
   useEffect(() => {
-    if (campaign && !active) {
+    if (campaign) {
       void loadGeneratedContents();
     }
-  }, [campaign, active, loadGeneratedContents]);
+  }, [campaign, loadGeneratedContents]);
 
-  // Polling: refresh generated contents every 5 seconds while generating
+  // Polling: refresh while generating or browser-publishing
   useEffect(() => {
-    if (!isPollingContent || !campaign || active) return;
+    if (!isPollingContent || !campaign) return;
     const interval = setInterval(() => {
       void loadGeneratedContents();
-    }, 5000);
+    }, 2000);
     return () => clearInterval(interval);
-  }, [isPollingContent, campaign, active, loadGeneratedContents]);
+  }, [isPollingContent, campaign, loadGeneratedContents]);
 
-  // Start polling if there are generating contents
+  // Start polling if there are generating / publishing contents
   useEffect(() => {
     const hasGenerating = generatedContents.some((gc) => gc.status === "generating");
-    if (hasGenerating && !active) {
+    const hasPublishing = generatedContents.some((gc) => gc.publishStatus === "publishing");
+    if (hasGenerating || hasPublishing) {
       setIsPollingContent(true);
-      setIsGeneratingContent(true);
+      if (hasGenerating) setIsGeneratingContent(true);
     }
-  }, [generatedContents, active]);
+  }, [generatedContents]);
 
   // Generate content now：乐观插入生成内容区骨架卡 → worker → 轮询替换
   const handleGenerateNowForPrompt = useCallback(async (promptId: string) => {
@@ -929,12 +1051,15 @@ export default function CampaignDetailPage() {
       error: null,
       publishStatus: "unpublished",
       publishedAt: null,
+      publishResults: [],
       createdAt: nowIsoStr,
       updatedAt: nowIsoStr,
     };
     setGeneratedContents((prev) => [optimistic, ...prev]);
     setPrompts((prev) =>
-      prev.map((p) => (p.id === promptId ? { ...p, generated: true } : p)),
+      prev.map((p) =>
+        p.id === promptId ? { ...p, contentStatus: "generating", generated: false } : p,
+      ),
     );
 
     try {
@@ -945,7 +1070,9 @@ export default function CampaignDetailPage() {
     } catch (err) {
       setGeneratedContents((prev) => prev.filter((g) => g.id !== tempId));
       setPrompts((prev) =>
-        prev.map((p) => (p.id === promptId ? { ...p, generated: false } : p)),
+        prev.map((p) =>
+          p.id === promptId ? { ...p, contentStatus: "pending", generated: false } : p,
+        ),
       );
       const msg = err instanceof Error ? err.message : "生成失败，请重试";
       toast.error(msg);
@@ -991,6 +1118,11 @@ export default function CampaignDetailPage() {
         ),
       );
     }
+    setPrompts((prev) =>
+      prev.map((p) =>
+        p.id === promptId ? { ...p, contentStatus: "generating", generated: false } : p,
+      ),
+    );
 
     try {
       const updated = await regenerateContentForPrompt(campaign.id, promptId);
@@ -1031,7 +1163,7 @@ export default function CampaignDetailPage() {
   };
 
   const handleAddContentPrompt = async (contentType: string) => {
-    if (isOperating || !campaign) return;
+    if (isOperating || !campaign || isEnded) return;
     if (contentType !== "image_post" && contentType !== "video_post") return;
     setIsOperating(true);
     setShowAddPromptDropdown(false);
@@ -1052,6 +1184,7 @@ export default function CampaignDetailPage() {
       taskId: null,
       error: null,
       generated: false,
+      contentStatus: "pending",
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -1171,13 +1304,33 @@ export default function CampaignDetailPage() {
   const handleRetryContent = async (gcId: string) => {
     if (isOperating || !campaign) return;
     setIsOperating(true);
-    setIsPolling(false);
+    // 乐观切到 generating：关联提示词「重新生成」随即 disable
+    setGeneratedContents((prev) =>
+      prev.map((g) =>
+        g.id === gcId
+          ? {
+              ...g,
+              status: "generating",
+              error: null,
+              title: "生成中…",
+              textContent: null,
+              imageUrl: null,
+              videoUrl: null,
+            }
+          : g,
+      ),
+    );
+    setIsGeneratingContent(true);
+    setIsPollingContent(true);
     try {
-      await retryGeneratedContent(gcId);
-      await loadGeneratedContents();
+      const updated = await retryGeneratedContent(gcId);
+      setGeneratedContents((prev) => prev.map((g) => (g.id === gcId ? updated : g)));
       toast.success("已提交重试");
     } catch {
       toast.error("重试失败");
+      await loadGeneratedContents();
+      setIsGeneratingContent(false);
+      setIsPollingContent(false);
     } finally {
       setIsOperating(false);
     }
@@ -1210,7 +1363,7 @@ export default function CampaignDetailPage() {
 
   // ─── Inline editing handlers ───
   const startEditing = (field: "name" | "theme" | "audience") => {
-    if (!campaign) return;
+    if (!campaign || isEnded) return;
     setEditingField(field);
     if (field === "name") setEditDraft(campaign.name);
     else if (field === "theme") setEditDraft(campaign.description || "");
@@ -1342,6 +1495,7 @@ export default function CampaignDetailPage() {
 
   // ─── Brand kit toggle (immediate save) ───
   const handleBrandKitToggle = async (field: "useSourceFiles" | "useMediaFiles" | "useBrandProfile", newValue: boolean) => {
+    if (isEnded) return;
     if (!campaign) return;
     const setters = { useSourceFiles: setUseSourceFiles, useMediaFiles: setUseMediaFiles, useBrandProfile: setUseBrandProfile };
     const originalSetters = { useSourceFiles: setOriginalUseSourceFiles, useMediaFiles: setOriginalUseMediaFiles, useBrandProfile: setOriginalUseBrandProfile };
@@ -1532,7 +1686,7 @@ export default function CampaignDetailPage() {
               />
             ) : (
               <h1
-                className="text-2xl font-bold text-white drop-shadow-lg cursor-pointer hover:opacity-90"
+                className={`text-2xl font-bold text-white drop-shadow-lg ${isEnded ? "" : "cursor-pointer hover:opacity-90"}`}
                 onClick={() => startEditing("name")}
               >
                 {campaign.name}
@@ -1596,8 +1750,20 @@ export default function CampaignDetailPage() {
         </div>
       )}
 
-      {/* ─── Status Banner (Upcoming Only) ─── */}
-      {!active && (
+      {/* ─── Status Banner (非进行中) ─── */}
+      {!active && isEnded && (
+        <div className="rounded-xl border border-[#E8E0D0] bg-[#FAFAF8] px-5 py-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-500">
+              活动已结束
+            </span>
+            <span className="text-sm text-slate-600">
+              仅可更换头图或删除活动，其余内容为只读。
+            </span>
+          </div>
+        </div>
+      )}
+      {!active && !isEnded && (
         <div className="rounded-xl border border-[#E8E0D0] bg-[#FAFAF8] px-5 py-3">
           <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center rounded-lg border border-[#E8E0D0] bg-white px-2.5 py-1 text-xs font-medium text-slate-500">
@@ -1614,7 +1780,9 @@ export default function CampaignDetailPage() {
       <div className="rounded-2xl border border-[#E8E0D0] bg-white p-6">
         <div className="flex items-center justify-between mb-5">
           <h2 className="text-lg font-semibold text-[#0B1B2B]">活动详情</h2>
-          <span className="text-sm text-slate-400">点击任意字段编辑</span>
+          <span className="text-sm text-slate-400">
+            {isEnded ? "活动已结束，仅可更换头图或删除" : "点击任意字段编辑"}
+          </span>
         </div>
 
         <div className="space-y-5">
@@ -1637,10 +1805,12 @@ export default function CampaignDetailPage() {
                 />
               ) : (
                 <p
-                  className="text-sm leading-relaxed text-[#0B1B2B] cursor-pointer hover:bg-[#FCFAF7] rounded-lg px-2 py-1 -mx-2 -my-1 transition-colors"
+                  className={`text-sm leading-relaxed text-[#0B1B2B] rounded-lg px-2 py-1 -mx-2 -my-1 transition-colors ${
+                    isEnded ? "" : "cursor-pointer hover:bg-[#FCFAF7]"
+                  }`}
                   onClick={() => startEditing("theme")}
                 >
-                  {campaign.description || "点击添加主题描述"}
+                  {campaign.description || (isEnded ? "—" : "点击添加主题描述")}
                 </p>
               )}
             </div>
@@ -1665,13 +1835,15 @@ export default function CampaignDetailPage() {
                 />
               ) : (
                 <p
-                  className="text-sm leading-relaxed cursor-pointer hover:bg-[#FCFAF7] rounded-lg px-2 py-1 -mx-2 -my-1 transition-colors"
+                  className={`text-sm leading-relaxed rounded-lg px-2 py-1 -mx-2 -my-1 transition-colors ${
+                    isEnded ? "" : "cursor-pointer hover:bg-[#FCFAF7]"
+                  }`}
                   onClick={() => startEditing("audience")}
                 >
                   {campaign.goal ? (
                     <span className="text-[#0B1B2B]">{campaign.goal}</span>
                   ) : (
-                    <span className="text-slate-400">点击添加受众描述</span>
+                    <span className="text-slate-400">{isEnded ? "—" : "点击添加受众描述"}</span>
                   )}
                 </p>
               )}
@@ -1750,6 +1922,7 @@ export default function CampaignDetailPage() {
                           </button>
                         </>
                       )}
+                      {!isEnded && (
                       <button
                         onClick={() => setDeleteResourceId(res.id)}
                         className="shrink-0 cursor-pointer text-slate-400 hover:text-red-500"
@@ -1757,6 +1930,7 @@ export default function CampaignDetailPage() {
                       >
                         <Trash2 size={14} />
                       </button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1765,14 +1939,15 @@ export default function CampaignDetailPage() {
                 <button
                   type="button"
                   onClick={() => setShowAddWebpageModal(true)}
-                  className="inline-flex items-center gap-2 rounded-lg border border-[#E8E0D0] bg-white px-3 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-[#FCFAF7]"
+                  disabled={isEnded}
+                  className="inline-flex items-center gap-2 rounded-lg border border-[#E8E0D0] bg-white px-3 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-[#FCFAF7] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Link2 size={14} /> 添加网页
                 </button>
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  disabled={fileParsing}
+                  disabled={fileParsing || isEnded}
                   className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#E8E0D0] bg-white px-3 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-[#FCFAF7] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {fileParsing ? (
@@ -1810,8 +1985,10 @@ export default function CampaignDetailPage() {
                     <p className="text-xs text-slate-400">参考上传的网页和文档</p>
                   </div>
                   <button
+                    type="button"
                     onClick={() => handleBrandKitToggle("useSourceFiles", !useSourceFiles)}
-                    className={`relative h-5 w-9 rounded-full transition-colors ${useSourceFiles ? "bg-[#0B1B2B]" : "bg-slate-200"}`}
+                    disabled={isEnded}
+                    className={`relative h-5 w-9 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${useSourceFiles ? "bg-[#0B1B2B]" : "bg-slate-200"}`}
                   >
                     <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${useSourceFiles ? "left-[18px]" : "left-0.5"}`} />
                   </button>
@@ -1822,8 +1999,10 @@ export default function CampaignDetailPage() {
                     <p className="text-xs text-slate-400">参考上传的图片和视频</p>
                   </div>
                   <button
+                    type="button"
                     onClick={() => handleBrandKitToggle("useMediaFiles", !useMediaFiles)}
-                    className={`relative h-5 w-9 rounded-full transition-colors ${useMediaFiles ? "bg-[#0B1B2B]" : "bg-slate-200"}`}
+                    disabled={isEnded}
+                    className={`relative h-5 w-9 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${useMediaFiles ? "bg-[#0B1B2B]" : "bg-slate-200"}`}
                   >
                     <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${useMediaFiles ? "left-[18px]" : "left-0.5"}`} />
                   </button>
@@ -1834,8 +2013,10 @@ export default function CampaignDetailPage() {
                     <p className="text-xs text-slate-400">已保存的您的企业详情</p>
                   </div>
                   <button
+                    type="button"
                     onClick={() => handleBrandKitToggle("useBrandProfile", !useBrandProfile)}
-                    className={`relative h-5 w-9 rounded-full transition-colors ${useBrandProfile ? "bg-[#0B1B2B]" : "bg-slate-200"}`}
+                    disabled={isEnded}
+                    className={`relative h-5 w-9 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${useBrandProfile ? "bg-[#0B1B2B]" : "bg-slate-200"}`}
                   >
                     <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${useBrandProfile ? "left-[18px]" : "left-0.5"}`} />
                   </button>
@@ -2002,7 +2183,8 @@ export default function CampaignDetailPage() {
               <select
                 value={editAccountGroupId}
                 onChange={(e) => setEditAccountGroupId(e.target.value)}
-                className="w-full rounded-xl border border-[#E8E0D0] bg-white px-4 py-2.5 text-sm text-[#0B1B2B] outline-none transition-colors focus:border-[#D4AF37]"
+                disabled={!canEditAccountGroup}
+                className="w-full rounded-xl border border-[#E8E0D0] bg-white px-4 py-2.5 text-sm text-[#0B1B2B] outline-none transition-colors focus:border-[#D4AF37] disabled:cursor-not-allowed disabled:opacity-60 disabled:bg-slate-50"
               >
                 <option value="">未选择</option>
                 {accountGroups.map((g) => (
@@ -2048,7 +2230,7 @@ export default function CampaignDetailPage() {
                           {typeLabel}
                         </span>
                         <span className="text-xs text-slate-400">
-                          {gc.scheduledAt ? `发布于 ${new Date(gc.scheduledAt).toLocaleString()}` : ''}
+                          {gc.scheduledAt ? `计划发布 ${new Date(gc.scheduledAt).toLocaleString()}` : ''}
                         </span>
                       </div>
 
@@ -2113,9 +2295,12 @@ export default function CampaignDetailPage() {
                             <AlertCircle size={12} /> 生成失败
                           </span>
                         )}
-                        {gc.status === 'failed' && (
+                        {gc.status === 'failed' && !isEnded && (
                           <button
-                            onClick={() => handleRetryContent(gc.id)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleRetryContent(gc.id);
+                            }}
                             disabled={isOperating}
                             className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-0.5 text-xs font-medium text-red-600 hover:bg-red-100 disabled:opacity-50"
                           >
@@ -2135,6 +2320,34 @@ export default function CampaignDetailPage() {
                         {gc.status === 'completed' && gc.reviewStatus === 'rejected' && (
                           <span className="inline-flex items-center gap-1 rounded-md bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700">
                             <X size={10} /> 不发布
+                          </span>
+                        )}
+                        {gc.publishStatus === 'publishing' && (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700">
+                            <Loader2 size={10} className="animate-spin" /> 发布中
+                          </span>
+                        )}
+                        {gc.publishStatus === 'published' && (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700">
+                            <Check size={10} /> 已发布
+                          </span>
+                        )}
+                        {gc.publishStatus === 'partial_failed' && (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-orange-50 px-2 py-0.5 text-xs font-medium text-orange-700">
+                            <AlertCircle size={10} /> 部分发布失败
+                          </span>
+                        )}
+                        {gc.publishStatus === 'failed' && (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700">
+                            <AlertCircle size={10} /> 发布失败
+                          </span>
+                        )}
+                        {isAutoPublishExpired({
+                          publishStatus: gc.publishStatus,
+                          scheduledAt: gc.scheduledAt,
+                        }) && (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-500">
+                            已过期
                           </span>
                         )}
                         {gc.platforms && gc.platforms.length > 0 && (
@@ -2159,13 +2372,13 @@ export default function CampaignDetailPage() {
                   <button
                     ref={addPromptBtnRef}
                     onClick={() => setShowAddPromptDropdown((v) => !v)}
-                    disabled={isOperating}
+                    disabled={isOperating || isEnded}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[#E8E0D0] bg-white px-4 py-2 text-sm font-medium text-slate-600 hover:bg-[#FCFAF7] disabled:opacity-50"
                   >
                     <Plus size={14} /> 添加提示词
                     <ChevronDown size={14} className="ml-0.5" />
                   </button>
-                  {showAddPromptDropdown && (
+                  {showAddPromptDropdown && !isEnded && (
                     <>
                       <div className="fixed inset-0 z-30" onClick={() => setShowAddPromptDropdown(false)} />
                       <div className="absolute right-0 top-full mt-1 z-40 w-48 rounded-xl border border-[#E8E0D0] bg-white py-1.5 shadow-lg">
@@ -2205,9 +2418,17 @@ export default function CampaignDetailPage() {
 
             <div className="space-y-4">
               {prompts.map((prompt) => {
+                const linkedRunning = generatedContents.some(
+                  (g) => g.promptId === prompt.id && g.status === "generating",
+                );
+                const highlighted = highlightPromptId === prompt.id;
                 return (
-                <PromptCard
+                <div
                   key={prompt.id}
+                  id={`prompt-card-${prompt.id}`}
+                  className={highlighted ? "rounded-2xl ring-2 ring-[#D4AF37]/60 ring-offset-2" : undefined}
+                >
+                <PromptCard
                   prompt={prompt}
                   campaign={campaign!}
                   onRegenerate={(pid) => setRegeneratePromptId(pid)}
@@ -2217,7 +2438,8 @@ export default function CampaignDetailPage() {
                   onGenerateNow={(pid) => void handleGenerateNowForPrompt(pid)}
                   onRegenerateContent={(pid) => setRegenerateContentPromptId(pid)}
                   isOperating={isOperating}
-                  isGeneratingContent={isGeneratingContent}
+                  isLinkedContentRunning={linkedRunning}
+                  readOnly={isEnded}
                   generated={prompt.generated}
                   onScrollToContent={(pid) => {
                     const gc = generatedContents.find((g) => g.promptId === pid);
@@ -2228,6 +2450,7 @@ export default function CampaignDetailPage() {
                     }
                   }}
                 />
+                </div>
               );
               })}
               {prompts.length === 0 && (

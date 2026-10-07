@@ -3,7 +3,11 @@ import { eq } from 'drizzle-orm';
 import { isAuthLicenseEnforced } from '../auth/auth.service.js';
 import { getDb, schema } from '../db/index.js';
 import { parseJson, toJson, nowIso } from '../common/json.js';
-import { getOrCreateSettings } from '../radar/radar.repository.js';
+import { isDiscoveryEnabled } from '../common/task-guard.js';
+import {
+  getOrCreateSettings,
+  syncDiscoveryNextRunAfterFlagChange,
+} from '../radar/radar.repository.js';
 import { UNLIMITED_LEADS } from '../radar/radar.constants.js';
 
 const SINGLETON_ID = 1;
@@ -70,8 +74,27 @@ export class LicenseService {
   /**
    * DEV bypass：写入 active mock 授权（与 Python `ensure_mock_auth_and_license` 对齐）。
    * 侧栏「未授权」来自 check-license status=none；关强校验时必须落库 mock。
+   *
+   * 重要：页面轮询 check-license 会反复调用本方法。已有 mock 授权时不得再
+   * activateAcquisition（会强制打开 discovery_enabled，冲掉雷达页「暂停」）。
    */
   ensureMockLicense() {
+    const db = getDb();
+    const existing = db
+      .select()
+      .from(schema.clientLicense)
+      .where(eq(schema.clientLicense.id, SINGLETON_ID))
+      .get();
+    if (existing?.code === MOCK_LICENSE.code && existing.status === 'active') {
+      // 已种子化：只保证雷达余量为无限，不改 task_settings 开关
+      const settings = getOrCreateSettings('default');
+      db.update(schema.pyRadarDiscoverySettings)
+        .set({ monthlyLeadsRemaining: UNLIMITED_LEADS, updatedAt: nowIso() })
+        .where(eq(schema.pyRadarDiscoverySettings.id, settings.id))
+        .run();
+      return this.rowToCheck(existing);
+    }
+
     const now = nowIso();
     const payload = {
       v: 1,
@@ -88,18 +111,21 @@ export class LicenseService {
       mock: true,
       refreshed_at: now,
     };
-    return this.upsert({
-      code: MOCK_LICENSE.code,
-      customer_name: MOCK_LICENSE.customer_name,
-      modules: MOCK_LICENSE.modules,
-      period: MOCK_LICENSE.period,
-      monthly_leads_limit: MOCK_LICENSE.monthly_leads_limit,
-      expires_at: MOCK_LICENSE.expires_at,
-      payload,
-    });
+    return this.upsert(
+      {
+        code: MOCK_LICENSE.code,
+        customer_name: MOCK_LICENSE.customer_name,
+        modules: MOCK_LICENSE.modules,
+        period: MOCK_LICENSE.period,
+        monthly_leads_limit: MOCK_LICENSE.monthly_leads_limit,
+        expires_at: MOCK_LICENSE.expires_at,
+        payload,
+      },
+      { activateAcquisition: true },
+    );
   }
 
-  upsert(body: LicenseUpsertBody) {
+  upsert(body: LicenseUpsertBody, opts?: { activateAcquisition?: boolean }) {
     const db = getDb();
     const now = nowIso();
     const values = {
@@ -121,7 +147,10 @@ export class LicenseService {
     } else {
       db.insert(schema.clientLicense).values(values).run();
     }
-    this.activateAcquisition();
+    // 正式激活/兑换默认打开获客开关；巡检/重复 mock 种子不得覆盖用户「暂停」
+    if (opts?.activateAcquisition !== false) {
+      this.activateAcquisition();
+    }
     // DEV mock：刷新雷达月度余量为「无限」
     if (!isAuthLicenseEnforced()) {
       const settings = getOrCreateSettings('default');
@@ -145,6 +174,7 @@ export class LicenseService {
   activateAcquisition() {
     const db = getDb();
     const now = nowIso();
+    const previousEnabled = isDiscoveryEnabled();
     const row = db.select().from(schema.taskSettings).where(eq(schema.taskSettings.id, 1)).get();
     if (!row) {
       db.insert(schema.taskSettings)
@@ -154,24 +184,29 @@ export class LicenseService {
           discoveryInfoEnabled: true,
           kbEnabled: true,
           growthEnabled: true,
+          socialAutoGenerateEnabled: true,
+          socialAutoPublishEnabled: true,
           updatedAt: now,
         })
         .run();
-      return;
+    } else {
+      db.update(schema.taskSettings)
+        .set({ discoveryEnabled: true, discoveryInfoEnabled: true, updatedAt: now })
+        .where(eq(schema.taskSettings.id, 1))
+        .run();
     }
-    db.update(schema.taskSettings)
-      .set({ discoveryEnabled: true, discoveryInfoEnabled: true, updatedAt: now })
-      .where(eq(schema.taskSettings.id, 1))
-      .run();
+    syncDiscoveryNextRunAfterFlagChange(previousEnabled, true);
   }
 
   deactivateAcquisition() {
     const db = getDb();
     const now = nowIso();
+    const previousEnabled = isDiscoveryEnabled();
     db.update(schema.taskSettings)
       .set({ discoveryEnabled: false, discoveryInfoEnabled: false, updatedAt: now })
       .where(eq(schema.taskSettings.id, 1))
       .run();
+    syncDiscoveryNextRunAfterFlagChange(previousEnabled, false);
   }
 
   evaluateExpiry() {

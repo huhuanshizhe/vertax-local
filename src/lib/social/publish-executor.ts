@@ -1,70 +1,118 @@
 import {
+  getGeneratedContent,
+  startBrowserPublish,
+  type GeneratedContent,
+  type PlatformPublishRecord,
+} from "@/lib/social/python-client";
+import {
   isPlatformConnected,
   type IntegrationStatusMap,
 } from "@/lib/social/integration-status";
-import {
-  updateGeneratedContentReview,
-  type GeneratedContent,
-  type PublishContentResponse,
-  type PublishResult,
-} from "@/lib/social/python-client";
 
-export type PublishContentSequentialOptions = {
+export type StartPublishSequentialOptions = {
   content: GeneratedContent;
+  accountGroupId: string;
   platforms: string[];
-  /** 按账号分组解析出的连接状态（platformId -> connected） */
   statuses: IntegrationStatusMap;
   onContentUpdate?: (content: GeneratedContent) => void;
-  onPlatformStart?: (platformId: string) => void;
-  onPlatformResult?: (result: PublishResult) => void;
+  /** 轮询间隔 ms，默认 1500 */
+  pollIntervalMs?: number;
+  /** 外部中止（如关闭预览）时停止轮询；任务仍在 worker 继续 */
+  signal?: AbortSignal;
 };
 
-function filterPublishablePlatforms(
-  platforms: string[],
-  statuses: IntegrationStatusMap,
-): string[] {
-  return platforms.filter((platformId) => isPlatformConnected(statuses, platformId));
-}
-
-async function ensureApproved(content: GeneratedContent, onContentUpdate?: (c: GeneratedContent) => void) {
-  if (content.reviewStatus === "approved") return content;
-  const reviewed = await updateGeneratedContentReview(content.id, "approved");
-  onContentUpdate?.(reviewed);
-  return reviewed;
-}
-
 /**
- * 浏览器发布占位：路径尚未实现完整 opencli publish。
- * 审核通过后对每个平台返回明确的「尚未实现」结果。
+ * 入队浏览器发布并轮询直到离开 publishing。
+ * 进度/终态以服务端 publishResults / publishStatus 为准。
  */
-export async function publishContentSequential(
-  options: PublishContentSequentialOptions,
-): Promise<PublishContentResponse> {
-  const { content, platforms, statuses, onContentUpdate, onPlatformStart, onPlatformResult } = options;
-  const validPlatforms = filterPublishablePlatforms(platforms, statuses);
-  if (validPlatforms.length === 0) {
+export async function startPublishAndPoll(
+  options: StartPublishSequentialOptions,
+): Promise<GeneratedContent> {
+  const {
+    content,
+    accountGroupId,
+    platforms,
+    statuses,
+    onContentUpdate,
+    pollIntervalMs = 1500,
+    signal,
+  } = options;
+
+  const groupId = String(accountGroupId || "").trim();
+  if (!groupId) {
+    throw new Error("请先选择账号分组");
+  }
+  if (!hasPublishableSelection(platforms, statuses)) {
     throw new Error("没有已连接的平台可发布");
   }
 
-  await ensureApproved(content, onContentUpdate);
+  const started = await startBrowserPublish(content.id, {
+    accountGroupId: groupId,
+    platforms,
+  });
+  onContentUpdate?.(started);
 
-  const results: PublishResult[] = [];
-  for (const platformId of validPlatforms) {
-    onPlatformStart?.(platformId);
-    const entry: PublishResult = {
-      platform: platformId,
-      success: false,
-      error: "浏览器发布尚未实现，请稍后重试",
-    };
-    results.push(entry);
-    onPlatformResult?.(entry);
-    break;
+  if (started.publishStatus !== "publishing") {
+    return started;
   }
 
-  return {
-    success: false,
-    results,
-  };
+  return pollUntilPublishSettled(started.id, {
+    onContentUpdate,
+    pollIntervalMs,
+    signal,
+  });
+}
+
+export async function pollUntilPublishSettled(
+  gcId: string,
+  opts?: {
+    onContentUpdate?: (content: GeneratedContent) => void;
+    pollIntervalMs?: number;
+    signal?: AbortSignal;
+  },
+): Promise<GeneratedContent> {
+  const pollIntervalMs = opts?.pollIntervalMs ?? 1500;
+  let latest = await getGeneratedContent(gcId);
+  opts?.onContentUpdate?.(latest);
+
+  while (latest.publishStatus === "publishing") {
+    if (opts?.signal?.aborted) return latest;
+    await sleep(pollIntervalMs, opts?.signal);
+    if (opts?.signal?.aborted) return latest;
+    latest = await getGeneratedContent(gcId);
+    opts?.onContentUpdate?.(latest);
+  }
+  return latest;
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const t = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export function publishResultsToErrorMap(
+  results: PlatformPublishRecord[] | null | undefined,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const r of results || []) {
+    if (r.status === "failed" && r.error) {
+      out[r.platform] = r.error;
+    }
+  }
+  return out;
 }
 
 export function countConnectedPlatforms(
@@ -78,5 +126,5 @@ export function hasPublishableSelection(
   platforms: string[],
   statuses: IntegrationStatusMap,
 ): boolean {
-  return filterPublishablePlatforms(platforms, statuses).length > 0;
+  return platforms.some((p) => isPlatformConnected(statuses, p));
 }

@@ -22,11 +22,14 @@ export interface RadarDiscoveryWorkspaceState {
 export interface RadarEnrichmentWorkspaceState {
   intervalMinutes: number;
   lastScanAt: string | null;
+  nextScanAt?: string | null;
 }
 
 export interface RadarWorkspaceJobsState {
   contactSearchIntervalMinutes: number;
   dossierIntervalMinutes: number;
+  contactSearchNextScanAt?: string | null;
+  dossierNextScanAt?: string | null;
 }
 
 export interface RadarDiscoveryRun {

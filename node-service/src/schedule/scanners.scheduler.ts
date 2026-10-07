@@ -1,22 +1,110 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
-import { Cron, CronExpression } from '@nestjs/schedule';
+import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { eq, inArray } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 import { getDb, schema } from '../db/index.js';
 import { LicenseService } from '../license/license.service.js';
 import { JobsService } from '../queue/jobs.service.js';
 import { JOB_NAMES } from '../queue/queue.constants.js';
 import { SocialService } from '../social/social.service.js';
+import * as radarRepo from '../radar/radar.repository.js';
+import * as outreachRepo from '../outreach/outreach.repository.js';
+import { beginJobState, readJobState } from '../outreach/outreach.job-state.js';
+import { nowIso } from '../common/json.js';
+import {
+  isTimedScanDue,
+  markTimedScanRan,
+  resetTimedScanOnStartup,
+  type TimedScanName,
+} from './scan-timing.js';
+import { parseSchedulerAnchorDelayMs, scheduleRecurringAfterAnchor } from './schedule-recurring.js';
+
+const MS_MINUTE = 60_000;
+const MS_5_MINUTES = 5 * MS_MINUTE;
+const MS_30_SECONDS = 30_000;
+/** 到期门控轮询：比业务周期更短，首次仍严格等到 anchor+period */
+const MS_DUE_POLL = 15_000;
 
 @Injectable()
-export class ScannersScheduler {
+export class ScannersScheduler implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ScannersScheduler.name);
-  private campaignStatusRefreshRunning = false;
+  private readonly disposers: Array<() => void> = [];
 
   constructor(
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(LicenseService) private readonly license: LicenseService,
     @Inject(SocialService) private readonly social: SocialService,
   ) {}
+
+  onModuleInit() {
+    const anchorDelayMs = parseSchedulerAnchorDelayMs();
+    const enrichmentPeriodMs = this.enrichmentPeriodMs();
+
+    // 发现：DB next_run = 现在 + 锚点 + 发现间隔
+    try {
+      const settings = radarRepo.getOrCreateSettings();
+      radarRepo.clearStaleDiscoveryLock(settings);
+      const reset = radarRepo.resetDiscoveryNextRunOnStartup({ extraDelayMs: anchorDelayMs });
+      if (reset.reset) {
+        this.logger.log(
+          `Reset radar discovery next run on startup: next_run_at=${reset.nextRunAt} (anchor=${anchorDelayMs}ms + interval)`,
+        );
+      }
+    } catch (err) {
+      this.logger.warn(`reset discovery next run on startup failed: ${String(err)}`);
+    }
+
+    // 情报 / 联系人 / 背调：进程内 next = 现在 + 锚点 + 各自周期（首次不会立刻跑）
+    const timed: Array<{ name: TimedScanName; periodMs: number }> = [
+      { name: 'enrichment', periodMs: enrichmentPeriodMs },
+      { name: 'contact_search', periodMs: MS_MINUTE },
+      { name: 'dossier', periodMs: MS_MINUTE },
+    ];
+    for (const t of timed) {
+      const nextAt = resetTimedScanOnStartup(t.name, t.periodMs, anchorDelayMs);
+      this.logger.log(
+        `${t.name}: 首次可执行约 ${nextAt}（启动 + 锚点 ${anchorDelayMs}ms + 周期 ${t.periodMs}ms）`,
+      );
+    }
+
+    const specs: Array<{ name: string; periodMs: number; run: () => void | Promise<void> }> = [
+      // 发现仍按 1 分钟轮询 + DB due；首次轮询也等锚点+1 分钟
+      { name: 'radar-discovery-scan', periodMs: MS_MINUTE, run: () => this.discoveryScan() },
+      // 以下用短轮询 + timed due，保证严格等到 anchor+period
+      { name: 'radar-enrichment-scan', periodMs: MS_DUE_POLL, run: () => this.enrichmentScan() },
+      { name: 'outreach-contact-scan', periodMs: MS_DUE_POLL, run: () => this.contactSearchScan() },
+      { name: 'outreach-dossier-scan', periodMs: MS_DUE_POLL, run: () => this.dossierScan() },
+      { name: 'kb-pending-scan', periodMs: MS_30_SECONDS, run: () => this.kbPendingScan() },
+      { name: 'license-check', periodMs: MS_5_MINUTES, run: () => this.licenseCheck() },
+      { name: 'campaign-status-refresh', periodMs: MS_5_MINUTES, run: () => this.campaignStatusRefresh() },
+      { name: 'social-content-pregenerate', periodMs: MS_5_MINUTES, run: () => this.socialContentPregenerate() },
+      { name: 'social-auto-publish', periodMs: MS_5_MINUTES, run: () => this.socialAutoPublish() },
+    ];
+
+    for (const spec of specs) {
+      const { dispose } = scheduleRecurringAfterAnchor({
+        ...spec,
+        anchorDelayMs,
+        logger: this.logger,
+        waitForCompletion: true,
+      });
+      this.disposers.push(dispose);
+    }
+
+    this.logger.log(
+      `定时扫描已注册 ${specs.length} 项；锚点 ${anchorDelayMs}ms；情报/联系人/背调另有 due 门控`,
+    );
+  }
+
+  onModuleDestroy() {
+    for (const dispose of this.disposers) dispose();
+    this.disposers.length = 0;
+  }
+
+  private enrichmentPeriodMs(): number {
+    const settings = radarRepo.getOrCreateSettings();
+    const minutes = Math.max(1, settings.enrichmentIntervalMinutes ?? 1);
+    return minutes * MS_MINUTE;
+  }
 
   private taskFlags() {
     const db = getDb();
@@ -29,17 +117,26 @@ export class ScannersScheduler {
     };
   }
 
-  @Cron(CronExpression.EVERY_MINUTE, { waitForCompletion: true, name: 'radar-scan' })
-  async radarScan() {
+  private async discoveryScan() {
     const flags = this.taskFlags();
     if (!flags.discovery) return;
     try {
+      const settings = radarRepo.getOrCreateSettings();
+      radarRepo.clearStaleDiscoveryLock(settings);
+      const fresh = radarRepo.getOrCreateSettings();
+      if (!radarRepo.dueForDiscovery(fresh)) return;
       await this.jobs.enqueue(JOB_NAMES.RADAR_DISCOVER, { triggerSource: 'scheduler' });
     } catch (err) {
-      this.logger.warn(`radar scan enqueue failed: ${String(err)}`);
+      this.logger.warn(`radar discovery scan enqueue failed: ${String(err)}`);
     }
+  }
 
+  private async enrichmentScan() {
+    const flags = this.taskFlags();
     if (!flags.discoveryInfo) return;
+    if (!isTimedScanDue('enrichment')) return;
+
+    const periodMs = this.enrichmentPeriodMs();
     try {
       const pending = getDb()
         .select({ id: schema.pyRadarCandidates.id })
@@ -54,41 +151,74 @@ export class ScannersScheduler {
           { jobId: `radar-enrich-${row.id}` },
         );
       }
+      getDb()
+        .update(schema.pyRadarDiscoverySettings)
+        .set({ lastEnrichmentScanAt: nowIso(), updatedAt: nowIso() })
+        .where(eq(schema.pyRadarDiscoverySettings.profileKey, 'default'))
+        .run();
     } catch (err) {
-      this.logger.warn(`radar enrich enqueue failed: ${String(err)}`);
+      this.logger.warn(`radar enrich scan enqueue failed: ${String(err)}`);
+    } finally {
+      markTimedScanRan('enrichment', periodMs);
     }
   }
 
-  @Cron(CronExpression.EVERY_MINUTE, { waitForCompletion: true, name: 'outreach-scan' })
-  async outreachScan() {
+  private async contactSearchScan() {
     const flags = this.taskFlags();
     if (!flags.discoveryInfo) return;
-    const db = getDb();
+    if (!isTimedScanDue('contact_search')) return;
+
     try {
-      const companies = db
-        .select({ id: schema.prospectCompany.id })
-        .from(schema.prospectCompany)
-        .limit(20)
-        .all();
-      for (const row of companies) {
+      const companyIds = outreachRepo.listCompaniesPendingContactSearch(5);
+      for (const companyId of companyIds) {
+        const status = readJobState(companyId, 'contactSearch');
+        if (status.isRunning || status.isQueued) continue;
+        const taskId = `scheduler-${randomUUID().replace(/-/g, '')}`;
+        beginJobState(companyId, 'contactSearch', taskId);
         await this.jobs.enqueue(
           JOB_NAMES.OUTREACH_CONTACTS,
-          { companyId: row.id },
-          { jobId: `outreach-contacts-${row.id}` },
+          { companyId, taskId, overwriteExisting: false },
+          { jobId: `outreach-contacts-${companyId}` },
         );
+        getDb()
+          .update(schema.prospectCompany)
+          .set({ enrichmentStatus: 'queued', updatedAt: nowIso() })
+          .where(eq(schema.prospectCompany.id, companyId))
+          .run();
+      }
+    } catch (err) {
+      this.logger.warn(`outreach contact scan enqueue failed: ${String(err)}`);
+    } finally {
+      markTimedScanRan('contact_search', MS_MINUTE);
+    }
+  }
+
+  private async dossierScan() {
+    const flags = this.taskFlags();
+    if (!flags.discoveryInfo) return;
+    if (!isTimedScanDue('dossier')) return;
+
+    try {
+      const companyIds = outreachRepo.listCompaniesPendingDossier(5);
+      for (const companyId of companyIds) {
+        const status = readJobState(companyId, 'dossier');
+        if (status.isRunning || status.isQueued) continue;
+        const taskId = `scheduler-${randomUUID().replace(/-/g, '')}`;
+        beginJobState(companyId, 'dossier', taskId);
         await this.jobs.enqueue(
           JOB_NAMES.OUTREACH_DOSSIER,
-          { companyId: row.id },
-          { jobId: `outreach-dossier-${row.id}` },
+          { companyId, taskId },
+          { jobId: `outreach-dossier-${companyId}` },
         );
       }
     } catch (err) {
-      this.logger.warn(`outreach scan enqueue failed: ${String(err)}`);
+      this.logger.warn(`outreach dossier scan enqueue failed: ${String(err)}`);
+    } finally {
+      markTimedScanRan('dossier', MS_MINUTE);
     }
   }
 
-  @Cron('*/30 * * * * *', { waitForCompletion: true, name: 'kb-pending-scan' })
-  async kbPendingScan() {
+  private async kbPendingScan() {
     const flags = this.taskFlags();
     if (!flags.kb) return;
     const db = getDb();
@@ -105,7 +235,6 @@ export class ScannersScheduler {
         this.logger.warn(`kb parse enqueue failed: ${String(err)}`);
       }
     }
-    // Python 调度：evidence_status in (untracked, failed) → queued 后入队
     const evidencePending = db
       .select({ id: schema.kbDocuments.id })
       .from(schema.kbDocuments)
@@ -130,8 +259,7 @@ export class ScannersScheduler {
     }
   }
 
-  @Cron(CronExpression.EVERY_5_MINUTES, { waitForCompletion: true, name: 'license-check' })
-  async licenseCheck() {
+  private licenseCheck() {
     try {
       this.license.evaluateExpiry();
     } catch (err) {
@@ -139,28 +267,38 @@ export class ScannersScheduler {
     }
   }
 
-  /** Sync campaign lifecycle status from dates; skip if previous tick still running. */
-  @Cron(CronExpression.EVERY_5_MINUTES, {
-    waitForCompletion: true,
-    name: 'campaign-status-refresh',
-  })
-  async campaignStatusRefresh() {
-    if (this.campaignStatusRefreshRunning) {
-      this.logger.debug('campaign status refresh skipped (already running)');
+  private campaignStatusRefresh() {
+    const result = this.social.refreshCampaignStatuses();
+    if (result.updated > 0) {
+      this.logger.log(
+        `campaign status refresh: checked=${result.checked} updated=${result.updated}`,
+      );
+    }
+  }
+
+  private async socialContentPregenerate() {
+    if (!this.social.isSocialAutoGenerateEnabled()) {
+      this.logger.debug('social content pregenerate skipped (auto-generate disabled)');
       return;
     }
-    this.campaignStatusRefreshRunning = true;
-    try {
-      const result = this.social.refreshCampaignStatuses();
-      if (result.updated > 0) {
-        this.logger.log(
-          `campaign status refresh: checked=${result.checked} updated=${result.updated}`,
-        );
-      }
-    } catch (err) {
-      this.logger.warn(`campaign status refresh failed: ${String(err)}`);
-    } finally {
-      this.campaignStatusRefreshRunning = false;
+    const result = await this.social.scanPregenerateContentPrompts();
+    if (result.enqueued > 0) {
+      this.logger.log(
+        `social content pregenerate: checked=${result.checked} enqueued=${result.enqueued} skipped=${result.skipped}`,
+      );
+    }
+  }
+
+  private async socialAutoPublish() {
+    if (!this.social.isSocialAutoPublishEnabled()) {
+      this.logger.debug('social auto-publish skipped (auto-publish disabled)');
+      return;
+    }
+    const result = await this.social.scanDueBrowserPublish();
+    if (result.enqueued > 0) {
+      this.logger.log(
+        `social auto-publish: checked=${result.checked} enqueued=${result.enqueued} skipped=${result.skipped}`,
+      );
     }
   }
 }

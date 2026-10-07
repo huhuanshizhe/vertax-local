@@ -13,12 +13,19 @@ import {
 } from "lucide-react";
 import {
   getCalendar,
+  getGeneratedContents,
+  getSocialAutomationSettings,
+  patchSocialAutomationSettings,
   type SocialCampaign,
   type GeneratedContent,
   type CalendarData,
+  type SocialAutomationSettings,
 } from "@/lib/social/python-client";
 import { GeneratedContentPreviewModal } from "@/components/social/generated-content-preview";
 import { PlatformIcon, PlatformIconRow } from "@/components/social/platform-icon";
+import { Switch } from "@/components/ui/switch";
+import { isAutoPublishExpired } from "@/lib/timezone";
+import { toast } from "sonner";
 
 type ViewMode = "week" | "month" | "campaigns";
 
@@ -177,10 +184,20 @@ const CONTENT_TYPE_LABELS: Record<string, { label: string; icon: React.ReactNode
 };
 
 const PUBLISH_STATUS_STYLES = {
+  publishing: {
+    border: 'border-l-[5px] border-l-[#F59E0B]',
+    bg: 'bg-[#FFFBEB]',
+    dot: 'bg-[#F59E0B]',
+  },
   published: {
     border: 'border-l-[5px] border-l-[#D4AF37]',
     bg: 'bg-[#FFFDF5]',
     dot: 'bg-[#22C55E]',
+  },
+  partial_failed: {
+    border: 'border-l-[5px] border-l-[#F97316]',
+    bg: 'bg-[#FFF7ED]',
+    dot: 'bg-[#F97316]',
   },
   failed: {
     border: 'border-l-[5px] border-l-[#EF4444]',
@@ -193,9 +210,49 @@ function getPublishStatus(post: GeneratedContent) {
   return PUBLISH_STATUS_STYLES[post.publishStatus as keyof typeof PUBLISH_STATUS_STYLES] ?? null;
 }
 
+/** 格子内排序：发布中优先，其余按排期时间升序 */
+function comparePostsInCell(a: GeneratedContent, b: GeneratedContent): number {
+  const aPublishing = a.publishStatus === "publishing" ? 0 : 1;
+  const bPublishing = b.publishStatus === "publishing" ? 0 : 1;
+  if (aPublishing !== bPublishing) return aPublishing - bPublishing;
+  const ta = effectivePostDate(a) ? new Date(effectivePostDate(a)!).getTime() : Number.POSITIVE_INFINITY;
+  const tb = effectivePostDate(b) ? new Date(effectivePostDate(b)!).getTime() : Number.POSITIVE_INFINITY;
+  return ta - tb;
+}
+
+function CalendarPostLegend() {
+  return (
+    <div className="mt-4 flex flex-wrap items-center justify-center gap-4 rounded-xl border border-[#E8E0D0]/60 bg-[#FAFAF8] px-4 py-3">
+      <span className="text-xs text-slate-500">图例：</span>
+      {Object.entries(CONTENT_TYPE_LABELS).map(([key, info]) => (
+        <div key={key} className="flex items-center gap-1.5">
+          <span className={`rounded px-1 py-0.5 ${info.bgColor}`}>{info.icon}</span>
+          <span className={`text-xs font-medium ${info.color}`}>{info.label}</span>
+        </div>
+      ))}
+      <div className="flex items-center gap-1.5">
+        <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]" />
+        <span className="text-xs font-medium text-[#D97706]">发布中</span>
+      </div>
+      <div className="flex items-center gap-1.5">
+        <span className="h-1.5 w-1.5 rounded-full bg-[#22C55E]" />
+        <span className="text-xs font-medium text-[#16A34A]">已发布</span>
+      </div>
+      <div className="flex items-center gap-1.5">
+        <span className="h-1.5 w-1.5 rounded-full bg-[#EF4444]" />
+        <span className="text-xs font-medium text-[#DC2626]">发布失败</span>
+      </div>
+    </div>
+  );
+}
+
 function PostCard({ post, navigate, onPreview }: { post: GeneratedContent; navigate: (p: string) => void; onPreview?: () => void }) {
   const typeInfo = CONTENT_TYPE_LABELS[post.contentType] || CONTENT_TYPE_LABELS.image_post;
   const ps = getPublishStatus(post);
+  const expired = isAutoPublishExpired({
+    publishStatus: post.publishStatus,
+    scheduledAt: post.scheduledAt,
+  });
   return (
     <button
       onClick={() => {
@@ -208,6 +265,9 @@ function PostCard({ post, navigate, onPreview }: { post: GeneratedContent; navig
       <span className={`shrink-0 rounded px-0.5 ${typeInfo.bgColor}`}>{typeInfo.icon}</span>
       {ps && <span className={`shrink-0 h-1.5 w-1.5 rounded-full ${ps.dot}`} />}
       <span className="truncate text-[9px] font-medium leading-tight text-[#0B1B2B]">{truncateText(post.textContent) || "未命名"}</span>
+      {expired && (
+        <span className="shrink-0 rounded bg-slate-100 px-1 text-[8px] font-medium text-slate-500">已过期</span>
+      )}
     </button>
   );
 }
@@ -292,13 +352,7 @@ function PostMonthView({ monthDays, currentDate, now, getPostsForDay, navigate, 
         {monthDays.map((day, idx) => {
           const isCurrentMonth = day.getMonth() === currentDate.getMonth();
           const isToday = isSameDay(day, now);
-          const posts = [...getPostsForDay(day)].sort(
-            (a, b) => {
-              const da = effectivePostDate(a);
-              const db2 = effectivePostDate(b);
-              return (da && db2) ? new Date(db2).getTime() - new Date(da).getTime() : 0;
-            }
-          );
+          const posts = [...getPostsForDay(day)].sort(comparePostsInCell);
           const dk = dayKey(day);
           const showPopup = popupDay === dk;
           return (
@@ -477,12 +531,42 @@ export default function SocialCalendarPage() {
   const [error, setError] = useState<string | null>(null);
   const [calendarData, setCalendarData] = useState<CalendarData>({ campaigns: [], generatedContents: [] });
   const [previewPost, setPreviewPost] = useState<GeneratedContent | null>(null);
+  const [automation, setAutomation] = useState<SocialAutomationSettings | null>(null);
+  const [savingAutoGenerate, setSavingAutoGenerate] = useState(false);
+  const [savingAutoPublish, setSavingAutoPublish] = useState(false);
+  /** 周视图小时格子「+N 更多」浮层：key = `${dayKey}-${hour}` */
+  const [weekPopupKey, setWeekPopupKey] = useState<string | null>(null);
+  const [weekPopupPosts, setWeekPopupPosts] = useState<GeneratedContent[]>([]);
+  const weekPopupAnchorRef = useRef<HTMLButtonElement>(null);
 
-  const handleOpenPostPreview = (gc: GeneratedContent) => {
-    // 日历里未成稿的排期项以 prompt: 前缀合成，跳转活动详情而非成稿预览
-    if (String(gc.id || '').startsWith('prompt:')) {
-      navigate(`/customer/social/campaigns/${encodeURIComponent(gc.campaignId)}`);
-      return;
+  const handleOpenPostPreview = async (gc: GeneratedContent) => {
+    // 未成稿排期项 id 为 prompt:xxx。优先解析已有成稿再打开预览；没有成稿再落到活动里对应提示词
+    if (String(gc.id || "").startsWith("prompt:")) {
+      const promptId = String(gc.promptId || gc.id.slice("prompt:".length)).trim();
+      const fromCalendar = calendarData.generatedContents.find(
+        (p) => p.promptId === promptId && !String(p.id || "").startsWith("prompt:"),
+      );
+      if (fromCalendar) {
+        setPreviewPost(fromCalendar);
+        return;
+      }
+      if (gc.campaignId && promptId) {
+        try {
+          const list = await getGeneratedContents(gc.campaignId);
+          const found = list.find((p) => p.promptId === promptId);
+          if (found) {
+            setPreviewPost(found);
+            return;
+          }
+        } catch {
+          /* 回退活动页 */
+        }
+        toast.info("该排期尚未生成帖子，已定位到对应提示词");
+        navigate(
+          `/customer/social/campaigns/${encodeURIComponent(gc.campaignId)}?promptId=${encodeURIComponent(promptId)}`,
+        );
+        return;
+      }
     }
     setPreviewPost(gc);
   };
@@ -520,6 +604,48 @@ export default function SocialCalendarPage() {
   }, [viewMode, weekDays, monthDays]);
 
   useEffect(() => { void loadData(); }, [loadData]);
+
+  useEffect(() => {
+    void getSocialAutomationSettings()
+      .then(setAutomation)
+      .catch(() => {
+        /* 开关非阻塞；失败时保持 null 不展示可改态 */
+      });
+  }, []);
+
+  const toggleAutoGenerate = async (next: boolean) => {
+    if (!automation || savingAutoGenerate) return;
+    setSavingAutoGenerate(true);
+    const prev = automation;
+    setAutomation({ ...automation, autoGenerateEnabled: next });
+    try {
+      const updated = await patchSocialAutomationSettings({ autoGenerateEnabled: next });
+      setAutomation(updated);
+      toast.success(next ? "已开启自动生成帖子" : "已关闭自动生成帖子");
+    } catch (err) {
+      setAutomation(prev);
+      toast.error(err instanceof Error ? err.message : "更新失败");
+    } finally {
+      setSavingAutoGenerate(false);
+    }
+  };
+
+  const toggleAutoPublish = async (next: boolean) => {
+    if (!automation || savingAutoPublish) return;
+    setSavingAutoPublish(true);
+    const prev = automation;
+    setAutomation({ ...automation, autoPublishEnabled: next });
+    try {
+      const updated = await patchSocialAutomationSettings({ autoPublishEnabled: next });
+      setAutomation(updated);
+      toast.success(next ? "已开启自动发布" : "已关闭自动发布");
+    } catch (err) {
+      setAutomation(prev);
+      toast.error(err instanceof Error ? err.message : "更新失败");
+    } finally {
+      setSavingAutoPublish(false);
+    }
+  };
 
   const navigatePrev = () => {
     const d = new Date(currentDate);
@@ -569,21 +695,43 @@ export default function SocialCalendarPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold text-[#0B1B2B]">营销日历</h1>
           <p className="mt-0.5 text-sm text-slate-500">{pageTitle}</p>
         </div>
-        <div className="flex rounded-lg border border-[#E8E0D0] bg-[#FCFAF7] p-0.5 text-xs font-medium text-slate-500">
-          {(["week", "month", "campaigns"] as ViewMode[]).map((m) => (
-            <button
-              key={m}
-              onClick={() => setViewMode(m)}
-              className={`rounded-md px-3 py-1.5 transition-colors ${viewMode === m ? "bg-[#0B1B2B] text-white" : "hover:text-slate-700"}`}
-            >
-              {m === "week" ? "周视图" : m === "month" ? "月视图" : "活动视图"}
-            </button>
-          ))}
+        <div className="flex items-center gap-4">
+          {automation && (
+            <div className="flex items-center gap-4 text-xs text-slate-600">
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <span>自动发布</span>
+                <Switch
+                  checked={automation.autoPublishEnabled}
+                  disabled={savingAutoPublish}
+                  onCheckedChange={(v) => void toggleAutoPublish(v)}
+                />
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <span>自动生成帖子</span>
+                <Switch
+                  checked={automation.autoGenerateEnabled}
+                  disabled={savingAutoGenerate}
+                  onCheckedChange={(v) => void toggleAutoGenerate(v)}
+                />
+              </label>
+            </div>
+          )}
+          <div className="flex rounded-lg border border-[#E8E0D0] bg-[#FCFAF7] p-0.5 text-xs font-medium text-slate-500">
+            {(["week", "month", "campaigns"] as ViewMode[]).map((m) => (
+              <button
+                key={m}
+                onClick={() => setViewMode(m)}
+                className={`rounded-md px-3 py-1.5 transition-colors ${viewMode === m ? "bg-[#0B1B2B] text-white" : "hover:text-slate-700"}`}
+              >
+                {m === "week" ? "周视图" : m === "month" ? "月视图" : "活动视图"}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -631,16 +779,24 @@ export default function SocialCalendarPage() {
                   <div className="border-r border-[#E8E0D0] p-1.5 text-center text-[11px] text-slate-400">{label}</div>
                   {weekDays.map((day, dayIdx) => {
                     const isToday = isSameDay(day, now) && hourIdx === currentHour;
-                    const posts = getPostsForDay(day).filter((p) => {
-                      const d = effectivePostDate(p);
-                      return d && new Date(d).getHours() === hourIdx;
-                    });
+                    const posts = getPostsForDay(day)
+                      .filter((p) => {
+                        const d = effectivePostDate(p);
+                        return d && new Date(d).getHours() === hourIdx;
+                      })
+                      .sort(comparePostsInCell);
+                    const cellKey = `${dayKey(day)}-${hourIdx}`;
+                    const showWeekPopup = weekPopupKey === cellKey;
                     return (
                       <div key={dayIdx} className={`relative border-r border-[#E8E0D0]/40 p-1 last:border-r-0 ${isToday ? "bg-[#FFF8E8]/50" : ""}`} style={{ minHeight: "78px" }}>
                         {posts.length <= 2 ? (
                           posts.map((post) => {
                             const typeInfo = CONTENT_TYPE_LABELS[post.contentType] || CONTENT_TYPE_LABELS.image_post;
                             const ps = getPublishStatus(post);
+                            const expired = isAutoPublishExpired({
+                              publishStatus: post.publishStatus,
+                              scheduledAt: post.scheduledAt,
+                            });
                             return (
                               <button key={post.id}
                                 onClick={() => void handleOpenPostPreview(post)}
@@ -656,6 +812,9 @@ export default function SocialCalendarPage() {
                                     </div>
                                   )}
                                 </div>
+                                {expired && (
+                                  <span className="shrink-0 rounded bg-slate-100 px-1 text-[8px] font-medium text-slate-500">已过期</span>
+                                )}
                               </button>
                             );
                           })
@@ -665,6 +824,10 @@ export default function SocialCalendarPage() {
                               const post = posts[0];
                               const typeInfo = CONTENT_TYPE_LABELS[post.contentType] || CONTENT_TYPE_LABELS.image_post;
                               const ps = getPublishStatus(post);
+                              const expired = isAutoPublishExpired({
+                                publishStatus: post.publishStatus,
+                                scheduledAt: post.scheduledAt,
+                              });
                               return (
                                 <button key={post.id}
                                   onClick={() => void handleOpenPostPreview(post)}
@@ -680,15 +843,49 @@ export default function SocialCalendarPage() {
                                       </div>
                                     )}
                                   </div>
+                                  {expired && (
+                                    <span className="shrink-0 rounded bg-slate-100 px-1 text-[8px] font-medium text-slate-500">已过期</span>
+                                  )}
                                 </button>
                               );
                             })()}
                             <button
-                              className="flex w-full items-center justify-center rounded border border-dashed border-[#E8E0D0] p-0.5 mt-0.5 h-[18px] text-[9px] font-medium text-slate-400 cursor-pointer hover:border-[#D4AF37]/40 hover:text-[#B8960C]"
+                              ref={showWeekPopup ? weekPopupAnchorRef : undefined}
+                              type="button"
+                              onClick={() => {
+                                if (showWeekPopup) {
+                                  setWeekPopupKey(null);
+                                  setWeekPopupPosts([]);
+                                  return;
+                                }
+                                setWeekPopupKey(cellKey);
+                                setWeekPopupPosts(posts.slice(1));
+                              }}
+                              className={`flex w-full items-center justify-center rounded border border-dashed p-0.5 mt-0.5 h-[18px] text-[9px] font-medium cursor-pointer transition-colors ${
+                                showWeekPopup
+                                  ? "border-[#D4AF37]/50 bg-[#FFF8E8] text-[#B8960C]"
+                                  : "border-[#E8E0D0] text-slate-400 hover:border-[#D4AF37]/40 hover:text-[#B8960C]"
+                              }`}
                             >
                               +{posts.length - 1} 更多
                             </button>
                           </>
+                        )}
+                        {showWeekPopup && (
+                          <PostPopup
+                            posts={weekPopupPosts}
+                            navigate={navigate}
+                            onClose={() => {
+                              setWeekPopupKey(null);
+                              setWeekPopupPosts([]);
+                            }}
+                            anchorRef={weekPopupAnchorRef}
+                            onPreview={(p) => {
+                              setWeekPopupKey(null);
+                              setWeekPopupPosts([]);
+                              void handleOpenPostPreview(p);
+                            }}
+                          />
                         )}
                       </div>
                     );
@@ -696,24 +893,7 @@ export default function SocialCalendarPage() {
                 </div>
               ))}
             </div>
-            {/* Legend */}
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-4 rounded-xl border border-[#E8E0D0]/60 bg-[#FAFAF8] px-4 py-3">
-              <span className="text-xs text-slate-500">图例：</span>
-              {Object.entries(CONTENT_TYPE_LABELS).map(([key, info]) => (
-                <div key={key} className="flex items-center gap-1.5">
-                  <span className={`rounded px-1 py-0.5 ${info.bgColor}`}>{info.icon}</span>
-                  <span className={`text-xs font-medium ${info.color}`}>{info.label}</span>
-                </div>
-              ))}
-              <div className="flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#22C55E]" />
-                <span className="text-xs font-medium text-[#16A34A]">已发布</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#EF4444]" />
-                <span className="text-xs font-medium text-[#DC2626]">发布失败</span>
-              </div>
-            </div>
+            <CalendarPostLegend />
           </div>
         )}
 
@@ -727,24 +907,7 @@ export default function SocialCalendarPage() {
               navigate={navigate}
               onPreview={handleOpenPostPreview}
             />
-            {/* Legend */}
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-4 rounded-xl border border-[#E8E0D0]/60 bg-[#FAFAF8] px-4 py-3">
-              <span className="text-xs text-slate-500">图例：</span>
-              {Object.entries(CONTENT_TYPE_LABELS).map(([key, info]) => (
-                <div key={key} className="flex items-center gap-1.5">
-                  <span className={`rounded px-1 py-0.5 ${info.bgColor}`}>{info.icon}</span>
-                  <span className={`text-xs font-medium ${info.color}`}>{info.label}</span>
-                </div>
-              ))}
-              <div className="flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#22C55E]" />
-                <span className="text-xs font-medium text-[#16A34A]">已发布</span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#EF4444]" />
-                <span className="text-xs font-medium text-[#DC2626]">发布失败</span>
-              </div>
-            </div>
+            <CalendarPostLegend />
           </div>
         )}
 

@@ -190,14 +190,37 @@ export function cancelBrowserBindingAuth(
 /** 将分组绑定转为 IntegrationStatusMap 形状，供发布预览使用 */
 export function bindingsToStatusMap(
   platforms: SocialBrowserBinding[],
-): Record<string, { platform: string; platformLabel: string; connected: boolean; accountName: string | null; lastCheckedAt: string | null; message: string | null }> {
-  const out: Record<string, { platform: string; platformLabel: string; connected: boolean; accountName: string | null; lastCheckedAt: string | null; message: string | null }> = {};
+): Record<
+  string,
+  {
+    platform: string;
+    platformLabel: string;
+    connected: boolean;
+    accountName: string | null;
+    profileName: string | null;
+    lastCheckedAt: string | null;
+    message: string | null;
+  }
+> {
+  const out: Record<
+    string,
+    {
+      platform: string;
+      platformLabel: string;
+      connected: boolean;
+      accountName: string | null;
+      profileName: string | null;
+      lastCheckedAt: string | null;
+      message: string | null;
+    }
+  > = {};
   for (const b of platforms) {
     out[b.platform] = {
       platform: b.platform,
       platformLabel: b.platform,
       connected: Boolean(b.connected),
       accountName: b.accountName,
+      profileName: b.profileName,
       lastCheckedAt: b.lastCheckedAt,
       message: null,
     };

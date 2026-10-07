@@ -476,3 +476,53 @@ export function countDedupedContacts(companyId: string): number {
   }
   return seen.size;
 }
+
+/** 对齐 Python list_companies_pending_contact_search：无联系人且待/在找联系人。 */
+export function listCompaniesPendingContactSearch(limit = 5): string[] {
+  const rows = getSqlite()
+    .prepare(
+      `SELECT pc.id AS id
+       FROM "ProspectCompany" pc
+       LEFT JOIN "ProspectContact" ct
+         ON ct."companyId" = pc.id AND ct."deletedAt" IS NULL
+       WHERE pc."deletedAt" IS NULL
+         AND (
+           pc."enrichmentStatus" IS NULL
+           OR pc."enrichmentStatus" = 'pending'
+           OR (
+             pc."enrichmentStatus" IN ('queued', 'processing')
+             AND pc."lastEnrichedAt" IS NULL
+           )
+         )
+       GROUP BY pc.id
+       HAVING COUNT(ct.id) = 0
+       ORDER BY pc."createdAt" ASC
+       LIMIT ?`,
+    )
+    .all(limit) as Array<{ id: string }>;
+  return rows.map((r) => r.id);
+}
+
+/** 对齐 Python list_companies_pending_dossier：已有联系人上下文、尚无背调。 */
+export function listCompaniesPendingDossier(limit = 5): string[] {
+  const rows = getSqlite()
+    .prepare(
+      `SELECT pc.id AS id
+       FROM "ProspectCompany" pc
+       LEFT JOIN "ProspectContact" ct
+         ON ct."companyId" = pc.id AND ct."deletedAt" IS NULL
+       LEFT JOIN prospect_dossiers d ON d.company_id = pc.id
+       WHERE pc."deletedAt" IS NULL
+       GROUP BY pc.id
+       HAVING COUNT(DISTINCT d.id) = 0
+         AND (
+           COUNT(DISTINCT ct.id) > 0
+           OR pc."enrichmentStatus" = 'completed'
+           OR pc."lastEnrichedAt" IS NOT NULL
+         )
+       ORDER BY pc."createdAt" ASC
+       LIMIT ?`,
+    )
+    .all(limit) as Array<{ id: string }>;
+  return rows.map((r) => r.id);
+}

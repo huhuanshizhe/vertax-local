@@ -3,6 +3,7 @@ import { getDb, schema } from '../src/db/index.js';
 import { nowIso, toJson } from '../src/common/json.js';
 import { RemoteParserClient } from '../src/kb/remote-parser.client.js';
 import { JobsService } from '../src/queue/jobs.service.js';
+import { SocialBrowserService } from '../src/social/social-browser.service.js';
 import { SocialService } from '../src/social/social.service.js';
 import {
   cleanupTempDb,
@@ -18,7 +19,11 @@ describe('SocialService', () => {
   beforeEach(() => {
     tmp = prepareTempDb('vertax-social-');
     seedOwnerUser();
-    svc = new SocialService(new JobsService(), new RemoteParserClient());
+    svc = new SocialService(
+      new JobsService(),
+      new RemoteParserClient(),
+      { publish: async () => ({ ok: false, cancelled: false, error: 'stub', stdout: '', stderr: '' }) } as unknown as SocialBrowserService,
+    );
   });
 
   afterEach(() => {

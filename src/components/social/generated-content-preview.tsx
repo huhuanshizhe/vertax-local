@@ -13,8 +13,10 @@ import {
   ChevronRight,
   Copy,
   Loader2,
+  PanelRightClose,
   RefreshCw,
   Save,
+  ScrollText,
   Sparkles,
   Square,
   SquarePen,
@@ -34,9 +36,11 @@ import {
   getSocialAssetFilePath,
   uploadSocialAsset,
   importLocalSocialAsset,
+  getPlatformPublishLog,
   type GeneratedContent,
   type SocialCampaign,
   type MarketingStrategy,
+  type PlatformPublishLogPayload,
   CONTENT_TYPE_LABELS,
 } from "@/lib/social/python-client";
 import {
@@ -69,8 +73,11 @@ import {
 } from "@/lib/social/browser-integration-client";
 import {
   hasPublishableSelection,
-  publishContentSequential,
+  pollUntilPublishSettled,
+  publishResultsToErrorMap,
+  startPublishAndPoll,
 } from "@/lib/social/publish-executor";
+import type { PlatformPublishRecord } from "@/lib/social/python-client";
 import {
   PLATFORM_GROUPS,
   SOCIAL_INTEGRATION_PLATFORM_LABELS,
@@ -152,6 +159,8 @@ export function GeneratedContentPreviewModal({
   const [accountGroups, setAccountGroups] = useState<SocialAccountGroup[]>([]);
   const [browserStatuses, setBrowserStatuses] = useState<IntegrationStatusMap>({});
   const [connectingPlatforms, setConnectingPlatforms] = useState<Record<string, boolean>>({});
+  // 账号分组仅 UI/发布运行时使用，默认活动分组，不落库、不参与 dirty（发布入队时写入 GC）
+  const [uiAccountGroupId, setUiAccountGroupId] = useState(campaign?.accountGroupId || "");
 
   useEffect(() => {
     void listAccountGroups()
@@ -202,69 +211,138 @@ export function GeneratedContentPreviewModal({
     [],
   );
 
-  // ── Publish state & handler ─
-  const [isPublishing, setIsPublishing] = useState(false);
-  const [publishingPlatformId, setPublishingPlatformId] = useState<string | null>(null);
-  const [platformPublishErrors, setPlatformPublishErrors] = useState<Record<string, string>>({});
+  // ── Publish state（以服务端 publishStatus / publishResults 为准）─
+  const isPublishing = content.publishStatus === "publishing";
+  const publishResults: PlatformPublishRecord[] = Array.isArray(content.publishResults)
+    ? content.publishResults
+    : [];
+  const platformPublishErrors = publishResultsToErrorMap(publishResults);
+  const publishingPlatformId =
+    publishResults.find((r) => r.status === "running")?.platform ?? null;
+  const publishPollAbortRef = useRef<AbortController | null>(null);
+  const publishLogScrollRef = useRef<HTMLDivElement | null>(null);
+  /** 更右侧发布日志 sidecar：按平台打开 */
+  const [logPanelPlatform, setLogPanelPlatform] = useState<string | null>(null);
+  const [storedPlatformLog, setStoredPlatformLog] = useState<PlatformPublishLogPayload | null>(null);
+  const [loadingPlatformLog, setLoadingPlatformLog] = useState(false);
+
+  // 打开预览时若仍在发布中，继续轮询
+  useEffect(() => {
+    if (content.publishStatus !== "publishing") return;
+    publishPollAbortRef.current?.abort();
+    const ac = new AbortController();
+    publishPollAbortRef.current = ac;
+    void pollUntilPublishSettled(content.id, {
+      onContentUpdate,
+      signal: ac.signal,
+    }).catch(() => {
+      /* ignore abort */
+    });
+    return () => {
+      ac.abort();
+    };
+  }, [content.id, content.publishStatus, onContentUpdate]);
+
+  // 切换帖子时收起日志侧栏
+  useEffect(() => {
+    setLogPanelPlatform(null);
+    setStoredPlatformLog(null);
+  }, [content.id]);
+
+  const openPlatformLogPanel = useCallback(
+    async (platformId: string) => {
+      // 同一平台再次点击 → 收起；切换到其他平台 → 只展开并换内容
+      if (logPanelPlatform === platformId) {
+        setLogPanelPlatform(null);
+        setStoredPlatformLog(null);
+        return;
+      }
+      setLogPanelPlatform(platformId);
+      const live = publishResults.find((r) => r.platform === platformId);
+      // 发布中 / 有实时进度：直接用 live，无需等请求
+      if (isPublishing || (live && (live.status === "running" || live.lines.length > 0))) {
+        setStoredPlatformLog(null);
+        return;
+      }
+      setLoadingPlatformLog(true);
+      try {
+        const log = await getPlatformPublishLog(content.id, platformId);
+        setStoredPlatformLog(log);
+      } catch {
+        setStoredPlatformLog(null);
+      } finally {
+        setLoadingPlatformLog(false);
+      }
+    },
+    [content.id, isPublishing, publishResults, logPanelPlatform],
+  );
+
+  const activeLogRecord = useMemo((): PlatformPublishRecord | null => {
+    if (!logPanelPlatform) return null;
+    const live = publishResults.find((r) => r.platform === logPanelPlatform);
+    if (isPublishing || (live && (live.status === "running" || (live.lines?.length ?? 0) > 0))) {
+      return live ?? null;
+    }
+    if (storedPlatformLog && storedPlatformLog.platform === logPanelPlatform) {
+      return {
+        platform: storedPlatformLog.platform,
+        status: storedPlatformLog.status,
+        lines: storedPlatformLog.lines || [],
+        error: storedPlatformLog.error,
+        url: storedPlatformLog.url,
+        postId: storedPlatformLog.postId,
+        startedAt: storedPlatformLog.startedAt,
+        finishedAt: storedPlatformLog.finishedAt,
+      };
+    }
+    return live ?? null;
+  }, [logPanelPlatform, publishResults, isPublishing, storedPlatformLog]);
+
+  // 日志侧栏自动滚底（该平台发布中）
+  useEffect(() => {
+    if (!logPanelPlatform || !isPublishing) return;
+    if (publishingPlatformId !== logPanelPlatform) return;
+    const el = publishLogScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [logPanelPlatform, isPublishing, publishingPlatformId, publishResults]);
 
   const handlePublish = useCallback(async (platforms?: string[]) => {
-    if (isPublishing) return;
+    if (content.publishStatus === "publishing") return;
+    const groupId = String(uiAccountGroupId || "").trim();
+    if (!groupId) {
+      toast.error("请先选择账号分组");
+      return;
+    }
     const targetPlatforms = platforms || [];
     if (!hasPublishableSelection(targetPlatforms, browserStatuses)) {
       toast.error("没有已连接的平台可发布");
       return;
     }
-    setIsPublishing(true);
-    setPublishingPlatformId(null);
-    setPlatformPublishErrors({});
+    publishPollAbortRef.current?.abort();
+    const ac = new AbortController();
+    publishPollAbortRef.current = ac;
     try {
-      const result = await publishContentSequential({
+      const finalContent = await startPublishAndPoll({
         content,
+        accountGroupId: groupId,
         platforms: targetPlatforms,
         statuses: browserStatuses,
         onContentUpdate,
-        onPlatformStart: (platformId) => {
-          setPublishingPlatformId(platformId);
-        },
-        onPlatformResult: (entry) => {
-          if (!entry.success && entry.error) {
-            setPlatformPublishErrors((prev) => ({ ...prev, [entry.platform]: entry.error! }));
-            setPublishingPlatformId(null);
-            return;
-          }
-          if (entry.success) {
-            setPlatformPublishErrors((prev) => {
-              if (!prev[entry.platform]) return prev;
-              const next = { ...prev };
-              delete next[entry.platform];
-              return next;
-            });
-          }
-        },
+        signal: ac.signal,
       });
-      const errorMap: Record<string, string> = {};
-      for (const item of result.results) {
-        if (!item.success && item.error) {
-          errorMap[item.platform] = item.error;
-        }
-      }
-      setPlatformPublishErrors(errorMap);
-      if (result.success) {
+      if (ac.signal.aborted) return;
+      if (finalContent.publishStatus === "published") {
         toast.success("发布成功！内容已推送至目标平台。");
-      } else {
-        const errors = result.results.filter((r) => !r.success).map((r) => `${r.platform}: ${r.error}`);
-        const message = result.results.some((r) => r.success)
-          ? `部分平台发布失败: ${errors.join("; ")}`
-          : `发布失败: ${errors.join("; ")}`;
-        toast.error(message);
+      } else if (finalContent.publishStatus === "partial_failed") {
+        toast.error("部分平台发布失败，请点击平台卡片查看日志");
+      } else if (finalContent.publishStatus === "failed") {
+        toast.error("发布失败，请点击平台卡片查看日志");
       }
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
       toast.error(err instanceof Error ? err.message : "发布失败，请重试");
-    } finally {
-      setPublishingPlatformId(null);
-      setIsPublishing(false);
     }
-  }, [isPublishing, browserStatuses, content, onContentUpdate]);
+  }, [browserStatuses, content, onContentUpdate, uiAccountGroupId]);
 
   // ── Review handler ──
   const handleReview = useCallback(async (reviewStatus: 'approved' | 'rejected') => {
@@ -651,8 +729,6 @@ export function GeneratedContentPreviewModal({
   const isApproved = content.reviewStatus === 'approved';
   const isRejected = content.reviewStatus === 'rejected';
 
-  // 账号分组仅 UI/发布运行时使用，默认活动分组，不落库、不参与 dirty
-  const [uiAccountGroupId, setUiAccountGroupId] = useState(campaign?.accountGroupId || "");
   const [savedPlatforms, setSavedPlatforms] = useState<string[]>(content.platforms || []);
   const [pendingPlatforms, setPendingPlatforms] = useState<string[]>(content.platforms || []);
   const [savedScheduledAt, setSavedScheduledAt] = useState<string | null>(content.scheduledAt || null);
@@ -1231,24 +1307,39 @@ export function GeneratedContentPreviewModal({
             ).length;
             const hasValidPlatform = hasPublishableSelection(pendingPlatforms, browserStatuses);
             const isPublished = content.publishStatus === 'published';
+            const canRepublish =
+              content.publishStatus === 'published' ||
+              content.publishStatus === 'partial_failed' ||
+              content.publishStatus === 'failed';
             const publishTime = content.publishedAt ? (() => {
               try {
                 const d = new Date(content.publishedAt!);
                 return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
               } catch { return null; }
             })() : null;
-            const btnLabel = isPublishing ? '发布中...' : isPublished ? '重新发布' : '立即发布';
+            const btnLabel = isPublishing ? '发布中...' : canRepublish ? '重新发布' : '立即发布';
+            const statusBadge = (() => {
+              switch (content.publishStatus) {
+                case 'publishing':
+                  return { label: '发布中', className: 'bg-amber-50 text-amber-700' };
+                case 'published':
+                  return { label: '已发布', className: 'bg-green-50 text-green-700' };
+                case 'partial_failed':
+                  return { label: '部分发布失败', className: 'bg-orange-50 text-orange-700' };
+                case 'failed':
+                  return { label: '发布失败', className: 'bg-red-50 text-red-700' };
+                default:
+                  return null;
+              }
+            })();
             return (
               <>
-                {content.publishStatus && content.publishStatus !== 'unpublished' && (
+                {statusBadge && (
                   <div className="flex items-center gap-1.5">
-                    <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium ${
-                      isPublished
-                        ? 'bg-green-50 text-green-700'
-                        : 'bg-red-50 text-red-700'
-                    }`}>
-                      {isPublished ? '已发布' : '发布失败'}
-                      {publishTime && <span className="text-xs opacity-70">{publishTime}</span>}
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium ${statusBadge.className}`}>
+                      {isPublishing && <Loader2 size={12} className="animate-spin" />}
+                      {statusBadge.label}
+                      {publishTime && isPublished && <span className="text-xs opacity-70">{publishTime}</span>}
                     </span>
                   </div>
                 )}
@@ -1256,7 +1347,13 @@ export function GeneratedContentPreviewModal({
                   onClick={() => void handlePublish(pendingPlatforms)}
                   disabled={isPublishing || isRejected || !hasValidPlatform}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B1B2B] px-4 py-1.5 text-sm font-medium text-white hover:bg-[#1a2d3f] disabled:opacity-50 disabled:cursor-not-allowed"
-                  title={!hasValidPlatform ? (pendingPlatforms.length === 0 ? '请至少选择一个平台' : '所选平台均未连接，无法发布') : undefined}
+                  title={
+                    isPublishing
+                      ? '正在发布中'
+                      : !hasValidPlatform
+                        ? (pendingPlatforms.length === 0 ? '请至少选择一个平台' : '所选平台均未连接，无法发布')
+                        : undefined
+                  }
                 >
                   {isPublishing ? (
                     <><Loader2 size={14} className="animate-spin" /> 发布中...</>
@@ -1764,8 +1861,8 @@ export function GeneratedContentPreviewModal({
             <select
               value={uiAccountGroupId}
               onChange={(e) => handleAccountGroupChange(e.target.value)}
-              disabled={isSaving}
-              className="w-full rounded-xl border border-[#E8E0D0] bg-white px-3 py-2 text-sm text-[#0B1B2B] outline-none transition-colors focus:border-[#D4AF37]"
+              disabled={isSaving || isPublishing}
+              className="w-full rounded-xl border border-[#E8E0D0] bg-white px-3 py-2 text-sm text-[#0B1B2B] outline-none transition-colors focus:border-[#D4AF37] disabled:opacity-50"
             >
               <option value="">未选择</option>
               {accountGroups.map((g) => (
@@ -1780,7 +1877,7 @@ export function GeneratedContentPreviewModal({
           </div>
           {/* Scheduled time picker */}
           <div className="px-4 py-3 border-b border-[#E8E0D0]">
-            <h4 className="text-sm font-medium text-slate-500 mb-2">发布于</h4>
+            <h4 className="text-sm font-medium text-slate-500 mb-2">计划发布</h4>
             <DateTimePicker
               value={pendingScheduledAt ?? undefined}
               onChange={handleScheduledAtChange}
@@ -1825,6 +1922,7 @@ export function GeneratedContentPreviewModal({
               const isHovered = hoveredPlatform === platformId;
               const publishError = platformPublishErrors[platformId];
               const isPublishingPlatform = publishingPlatformId === platformId;
+              const platformRec = publishResults.find((r) => r.platform === platformId);
 
               return (
                 <div
@@ -1843,7 +1941,7 @@ export function GeneratedContentPreviewModal({
                     type="checkbox"
                     checked={isSelected}
                     onChange={() => handlePlatformToggle(platformId)}
-                    disabled={!isConnected || isSaving}
+                    disabled={!isConnected || isSaving || isPublishing}
                     className="w-4 h-4 rounded border-slate-300 text-[#D4AF37] focus:ring-[#D4AF37] disabled:opacity-40 disabled:cursor-not-allowed"
                   />
                   <PlatformIcon platform={platformId} size={24} />
@@ -1852,40 +1950,95 @@ export function GeneratedContentPreviewModal({
                     {isConnected ? (
                       <p className="text-xs text-green-600 flex items-center gap-1">
                         <Check size={10} />
-                        {status?.accountName || '已连接'}
+                        {status?.accountName || status?.profileName || '已连接'}
                       </p>
                     ) : (
                       <p className="text-xs text-slate-400">未连接</p>
                     )}
                   </div>
-                  {isPublishingPlatform && (
-                    <TooltipProvider delayDuration={200}>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span className="inline-flex shrink-0 text-[#D4AF37]" aria-label="发布中">
-                            <Loader2 size={16} className="animate-spin" />
-                          </span>
-                        </TooltipTrigger>
-                        <TooltipContent side="left" className="text-xs">
-                          发布中…
-                        </TooltipContent>
-                      </Tooltip>
-                    </TooltipProvider>
-                  )}
-                  {publishError && !isPublishingPlatform && (
-                    <TooltipProvider delayDuration={200}>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span className="inline-flex shrink-0 cursor-help text-red-500" aria-label="发布失败">
-                            <AlertCircle size={16} />
-                          </span>
-                        </TooltipTrigger>
-                        <TooltipContent side="left" className="max-w-xs whitespace-pre-wrap break-words text-xs">
-                          {publishError}
-                        </TooltipContent>
-                      </Tooltip>
-                    </TooltipProvider>
-                  )}
+                  <div className="flex shrink-0 items-center gap-1">
+                    {(() => {
+                      // 与「上次发布状态」一致：从未发布过则不显示状态/日志入口
+                      const hasLastPublishStatus =
+                        isPublishingPlatform ||
+                        platformRec?.status === "success" ||
+                        platformRec?.status === "failed" ||
+                        Boolean(publishError);
+                      if (!hasLastPublishStatus) return null;
+                      return (
+                        <>
+                          {/* 状态标：仅释义 tooltip，无点击热区；点开日志只用后方 ScrollText */}
+                          {platformRec?.status === "success" && !isPublishingPlatform && (
+                            <TooltipProvider delayDuration={200}>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span
+                                    className="inline-flex p-1 text-green-600"
+                                    aria-label="发布成功"
+                                  >
+                                    <Check size={16} />
+                                  </span>
+                                </TooltipTrigger>
+                                <TooltipContent side="left" className="text-xs">
+                                  发布成功
+                                </TooltipContent>
+                              </Tooltip>
+                            </TooltipProvider>
+                          )}
+                          {isPublishingPlatform && (
+                            <TooltipProvider delayDuration={200}>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span
+                                    className="inline-flex p-1 text-[#D4AF37]"
+                                    aria-label="发布中"
+                                  >
+                                    <Loader2 size={16} className="animate-spin" />
+                                  </span>
+                                </TooltipTrigger>
+                                <TooltipContent side="left" className="text-xs">
+                                  发布中…
+                                </TooltipContent>
+                              </Tooltip>
+                            </TooltipProvider>
+                          )}
+                          {publishError && !isPublishingPlatform && (
+                            <TooltipProvider delayDuration={200}>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span
+                                    className="inline-flex p-1 text-red-500"
+                                    aria-label="发布失败"
+                                  >
+                                    <AlertCircle size={16} />
+                                  </span>
+                                </TooltipTrigger>
+                                <TooltipContent side="left" className="text-xs">
+                                  发布失败
+                                </TooltipContent>
+                              </Tooltip>
+                            </TooltipProvider>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void openPlatformLogPanel(platformId);
+                            }}
+                            className={`inline-flex rounded-md p-1 hover:bg-slate-100 ${
+                              logPanelPlatform === platformId
+                                ? "text-[#D4AF37]"
+                                : "text-slate-400 hover:text-slate-600"
+                            }`}
+                            title="查看发布日志"
+                            aria-label="查看发布日志"
+                          >
+                            <ScrollText size={15} />
+                          </button>
+                        </>
+                      );
+                    })()}
+                  </div>
                   {!isConnected && isHovered && (
                     <button
                       onClick={(e) => { e.stopPropagation(); void handlePlatformConnect(platformId); }}
@@ -1942,6 +2095,72 @@ export function GeneratedContentPreviewModal({
             </div>
           )}
         </div>
+
+        {/* Further-right: 单平台发布日志 sidecar（相对右侧发布配置再向右弹出） */}
+        {logPanelPlatform && (
+          <div className="flex w-80 shrink-0 flex-col border-l border-[#E8E0D0] bg-white">
+            <div className="flex items-center justify-between gap-2 border-b border-[#E8E0D0] px-3 py-3">
+              <div className="min-w-0">
+                <h4 className="text-sm font-medium text-[#0B1B2B]">发布进度</h4>
+                <p className="mt-0.5 truncate text-xs text-slate-400">
+                  {SOCIAL_INTEGRATION_PLATFORM_LABELS[logPanelPlatform] ||
+                    PUBLISH_CONFIG_PLATFORM_LABELS[logPanelPlatform] ||
+                    logPanelPlatform}
+                  {activeLogRecord?.status === "running"
+                    ? " · 发布中"
+                    : activeLogRecord?.status === "success"
+                      ? " · 成功"
+                      : activeLogRecord?.status === "failed"
+                        ? " · 失败"
+                        : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setLogPanelPlatform(null);
+                  setStoredPlatformLog(null);
+                }}
+                className="inline-flex shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                title="收起日志"
+                aria-label="收起日志"
+              >
+                <PanelRightClose size={18} />
+              </button>
+            </div>
+            <div
+              ref={publishLogScrollRef}
+              className="flex-1 overflow-y-auto px-3 py-3 font-mono text-[11px] leading-relaxed text-slate-600"
+            >
+              {loadingPlatformLog ? (
+                <div className="flex items-center gap-2 text-xs text-slate-400">
+                  <Loader2 size={14} className="animate-spin" /> 加载日志…
+                </div>
+              ) : !activeLogRecord ||
+                ((activeLogRecord.lines?.length ?? 0) === 0 &&
+                  !activeLogRecord.error &&
+                  !activeLogRecord.url) ? (
+                <p className="text-xs text-slate-400">暂无该平台的发布日志</p>
+              ) : (
+                <div className="space-y-1">
+                  {(activeLogRecord.lines || []).map((line, i) => (
+                    <div key={`log-l-${i}`} className="whitespace-pre-wrap break-words">
+                      {line}
+                    </div>
+                  ))}
+                  {activeLogRecord.error ? (
+                    <div className="whitespace-pre-wrap break-words text-red-600">
+                      {activeLogRecord.error}
+                    </div>
+                  ) : null}
+                  {activeLogRecord.url ? (
+                    <div className="break-all text-green-700">{activeLogRecord.url}</div>
+                  ) : null}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

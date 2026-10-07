@@ -355,6 +355,11 @@ export class SocialController {
     return this.service.regenerateContentForPrompt(campaignId, promptId);
   }
 
+  @Get('/generated-contents/:gc_id')
+  getGenerated(@Param('gc_id') id: string) {
+    return this.service.getGenerated(id);
+  }
+
   @Post('/generated-contents/:gc_id/retry')
   retryGenerated(@Param('gc_id') id: string) {
     const g = this.service.getGenerated(id);
@@ -392,6 +397,16 @@ export class SocialController {
   @Post('/generated-contents/:gc_id/publish')
   publish(@Param('gc_id') id: string) {
     return this.service.publishGenerated(id);
+  }
+
+  /** 浏览器真实发布：CAS + 入队 SOCIAL_PUBLISH（worker 执行 opencli） */
+  @Post('/generated-contents/:gc_id/start-publish')
+  startPublish(@Param('gc_id') id: string, @Body() body: Record<string, unknown>) {
+    const accountGroupId = (body.accountGroupId ?? body.account_group_id) as string | undefined;
+    const platforms = Array.isArray(body.platforms)
+      ? body.platforms.map((p) => String(p))
+      : undefined;
+    return this.service.startBrowserPublish(id, { accountGroupId, platforms });
   }
 
   // ── Browser integration (FPB / YunLogin + opencli) ───────────
@@ -490,6 +505,12 @@ export class SocialController {
     return { id, results: body };
   }
 
+  /** 单平台最近一次发布日志（关联键：帖子 id + 平台 key） */
+  @Get('/generated-contents/:gc_id/publish-logs/:platform')
+  getPlatformPublishLog(@Param('gc_id') id: string, @Param('platform') platform: string) {
+    return this.service.getPlatformPublishLog(id, platform);
+  }
+
   @Get('/campaigns/:campaign_id/resources')
   campaignResources(@Param('campaign_id') campaignId: string) {
     return this.service.listCampaignResources(campaignId);
@@ -577,5 +598,21 @@ export class SocialController {
   @Get('/calendar')
   calendar(@Query('start') start?: string, @Query('end') end?: string) {
     return this.service.calendar(start, end);
+  }
+
+  @Get('/automation-settings')
+  getAutomationSettings() {
+    return this.service.getSocialAutomationSettings();
+  }
+
+  @Patch('/automation-settings')
+  patchAutomationSettings(
+    @Body()
+    body: {
+      autoGenerateEnabled?: boolean;
+      autoPublishEnabled?: boolean;
+    },
+  ) {
+    return this.service.patchSocialAutomationSettings(body ?? {});
   }
 }

@@ -11,16 +11,25 @@ export class JobsService {
     @Optional() @InjectQueue(DEFAULT_QUEUE_NAME) private readonly queue?: Queue,
   ) {}
 
-  async enqueue(name: JobName, data: Record<string, unknown> = {}, opts?: { jobId?: string }) {
+  async enqueue(
+    name: JobName,
+    data: Record<string, unknown> = {},
+    opts?: {
+      jobId?: string;
+      attempts?: number;
+      removeOnComplete?: boolean | number;
+      removeOnFail?: boolean | number;
+    },
+  ) {
     if (!this.queue || isQueueDisabled()) {
       this.logger.debug(`noop enqueue ${name} (queue disabled)`);
       return { id: `noop-${name}`, name };
     }
     const job = await this.queue.add(name, data, {
       jobId: opts?.jobId,
-      attempts: 1,
-      removeOnComplete: 1000,
-      removeOnFail: 5000,
+      attempts: opts?.attempts ?? 1,
+      removeOnComplete: opts?.removeOnComplete ?? 1000,
+      removeOnFail: opts?.removeOnFail ?? 5000,
     });
     this.logger.log(`enqueued ${name} id=${job.id}`);
     return { id: job.id, name };

@@ -33,6 +33,14 @@ export const taskSettings = sqliteTable('task_settings', {
   discoveryInfoEnabled: integer('discovery_info_enabled', { mode: 'boolean' }).notNull().default(false),
   kbEnabled: integer('kb_enabled', { mode: 'boolean' }).notNull().default(true),
   growthEnabled: integer('growth_enabled', { mode: 'boolean' }).notNull().default(true),
+  /** 社媒：自动预生成帖子（计划发布时间前 2 天） */
+  socialAutoGenerateEnabled: integer('social_auto_generate_enabled', { mode: 'boolean' })
+    .notNull()
+    .default(true),
+  /** 社媒：自动发布到期帖子 */
+  socialAutoPublishEnabled: integer('social_auto_publish_enabled', { mode: 'boolean' })
+    .notNull()
+    .default(true),
   updatedAt: text('updated_at').notNull(),
 });
 
@@ -604,8 +612,11 @@ export const generatedContent = sqliteTable('GeneratedContent', {
   platforms: text('platforms').notNull(),
   taskId: text('taskId'),
   error: text('error'),
+  /** unpublished | publishing | published | partial_failed | failed */
   publishStatus: text('publishStatus').notNull(),
   publishedAt: text('publishedAt'),
+  /** JSON: PlatformPublishRecord[] — per-platform status / lines / error */
+  publishResults: text('publishResults'),
   createdAt: text('createdAt').notNull(),
   updatedAt: text('updatedAt').notNull(),
   accountGroupId: text('accountGroupId'),
@@ -624,6 +635,8 @@ export const contentPrompt = sqliteTable('ContentPrompt', {
   taskId: text('taskId'),
   error: text('error'),
   generated: integer('generated', { mode: 'boolean' }).notNull().default(false),
+  /** pending | generating | completed | failed — 帖子内容生成态（与文案 status 分离） */
+  contentStatus: text('contentStatus').notNull().default('pending'),
   createdAt: text('createdAt').notNull(),
   updatedAt: text('updatedAt').notNull(),
   durationSec: integer('durationSec'),

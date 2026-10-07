@@ -1,24 +1,8 @@
-import { getAppTimezoneName, parseAppDate } from '../common/timeutil.js';
+import { parseAppDate, wallDateYmd } from '../common/timeutil.js';
 
 export type CampaignLifecycleStatus = 'draft' | 'pending' | 'upcoming' | 'active' | 'ended';
 
 const UPCOMING_DAYS = 2;
-
-/** YYYY-MM-DD in APP_TIMEZONE (default Asia/Shanghai). */
-function wallDateYmd(date: Date, timeZone = getAppTimezoneName()): string {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-CA', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    })
-      .formatToParts(date)
-      .filter((p) => p.type !== 'literal')
-      .map((p) => [p.type, p.value]),
-  ) as Record<string, string>;
-  return `${parts.year}-${parts.month}-${parts.day}`;
-}
 
 /** Subtract calendar days from YYYY-MM-DD (UTC noon anchor avoids DST edge cases). */
 function subtractCalendarDays(ymd: string, days: number): string {

@@ -58,6 +58,22 @@ export function nowIso(): string {
   return formatAppIso(new Date());
 }
 
+/** YYYY-MM-DD wall calendar day in APP_TIMEZONE. */
+export function wallDateYmd(date: Date, timeZone = getAppTimezoneName()): string {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    })
+      .formatToParts(date)
+      .filter((p) => p.type !== 'literal')
+      .map((p) => [p.type, p.value]),
+  ) as Record<string, string>;
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
 /**
  * Parse DB/API timestamps. Naive values (no Z/offset) are treated as APP_TIMEZONE wall clock.
  */

@@ -35,6 +35,8 @@ export class TaskSettingsController {
       discovery_info_enabled?: boolean;
       kb_enabled?: boolean;
       growth_enabled?: boolean;
+      social_auto_generate_enabled?: boolean;
+      social_auto_publish_enabled?: boolean;
     },
   ) {
     this.auth(token);

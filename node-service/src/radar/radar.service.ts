@@ -19,6 +19,7 @@ import {
 } from './radar.serialize.js';
 import { executeDiscoveryRun } from './discovery-run.js';
 import { executeEnrichmentRun } from './enrichment-run.js';
+import { getTimedScanNextAt } from '../schedule/scan-timing.js';
 
 @Injectable()
 export class RadarService {
@@ -48,10 +49,13 @@ export class RadarService {
       enrichment: {
         intervalMinutes: settings.enrichmentIntervalMinutes,
         lastScanAt: settings.lastEnrichmentScanAt,
+        nextScanAt: getTimedScanNextAt('enrichment'),
       },
       jobs: {
         contactSearchIntervalMinutes: 1,
         dossierIntervalMinutes: 1,
+        contactSearchNextScanAt: getTimedScanNextAt('contact_search'),
+        dossierNextScanAt: getTimedScanNextAt('dossier'),
       },
       counts,
       recentDiscoveryRuns: repo.listRecentDiscoveryRuns(20).map(serializeDiscoveryRun),
@@ -62,7 +66,11 @@ export class RadarService {
   }
 
   patchDiscoverySettings(body: { enabled?: boolean; intervalMinutes?: number }) {
-    if (body.enabled != null) setDiscoveryEnabled(body.enabled);
+    if (body.enabled != null) {
+      const previousEnabled = isDiscoveryEnabled();
+      setDiscoveryEnabled(body.enabled);
+      repo.syncDiscoveryNextRunAfterFlagChange(previousEnabled, Boolean(body.enabled));
+    }
     if (body.intervalMinutes != null) {
       repo.patchDiscoverySettings('default', { intervalMinutes: body.intervalMinutes });
     }

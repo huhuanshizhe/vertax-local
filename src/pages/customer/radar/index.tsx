@@ -601,12 +601,21 @@ export default function RadarPage() {
               </span>
               <span className="inline-flex items-center gap-2 rounded-full border border-[#E8E0D0] bg-[#FCFAF7] px-3 py-1.5 text-xs text-slate-600">
                 <Sparkles size={12} /> 情报扫描: 每 {workspace?.enrichment.intervalMinutes ?? 1} 分钟
+                {workspace?.enrichment.nextScanAt
+                  ? ` · 下次 ${formatDateTime(workspace.enrichment.nextScanAt)}`
+                  : ""}
               </span>
               <span className="inline-flex items-center gap-2 rounded-full border border-[#E8E0D0] bg-[#FCFAF7] px-3 py-1.5 text-xs text-slate-600">
                 <Users size={12} /> 联系人扫描: 每 {workspace?.jobs?.contactSearchIntervalMinutes ?? 1} 分钟
+                {workspace?.jobs?.contactSearchNextScanAt
+                  ? ` · 下次 ${formatDateTime(workspace.jobs.contactSearchNextScanAt)}`
+                  : ""}
               </span>
               <span className="inline-flex items-center gap-2 rounded-full border border-[#E8E0D0] bg-[#FCFAF7] px-3 py-1.5 text-xs text-slate-600">
                 <Shield size={12} /> 背调扫描: 每 {workspace?.jobs?.dossierIntervalMinutes ?? 1} 分钟
+                {workspace?.jobs?.dossierNextScanAt
+                  ? ` · 下次 ${formatDateTime(workspace.jobs.dossierNextScanAt)}`
+                  : ""}
               </span>
             </div>
           </div>

@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { getDb, schema } from '../db/index.js';
 import { nowIso } from '../common/json.js';
 import { JobsService } from '../queue/jobs.service.js';
+import * as radarRepo from '../radar/radar.repository.js';
 
 @Injectable()
 export class TaskSettingsService {
@@ -20,6 +21,8 @@ export class TaskSettingsService {
           discoveryInfoEnabled: false,
           kbEnabled: true,
           growthEnabled: true,
+          socialAutoGenerateEnabled: true,
+          socialAutoPublishEnabled: true,
           updatedAt: now,
         })
         .run();
@@ -38,6 +41,8 @@ export class TaskSettingsService {
       discovery_info_enabled: Boolean(settings.discoveryInfoEnabled),
       kb_enabled: Boolean(settings.kbEnabled),
       growth_enabled: Boolean(settings.growthEnabled),
+      social_auto_generate_enabled: settings.socialAutoGenerateEnabled !== false,
+      social_auto_publish_enabled: settings.socialAutoPublishEnabled !== false,
       updated_at: settings.updatedAt,
       groups: [
         { key: 'discovery', enabled: Boolean(settings.discoveryEnabled), queues: ['default'] },
@@ -63,17 +68,34 @@ export class TaskSettingsService {
     discovery_info_enabled?: boolean;
     kb_enabled?: boolean;
     growth_enabled?: boolean;
+    social_auto_generate_enabled?: boolean;
+    social_auto_publish_enabled?: boolean;
   }) {
     const row = this.ensureRow();
     const db = getDb();
+    const previousDiscoveryEnabled = Boolean(row.discoveryEnabled);
     const next = {
       discoveryEnabled: body.discovery_enabled ?? row.discoveryEnabled,
       discoveryInfoEnabled: body.discovery_info_enabled ?? row.discoveryInfoEnabled,
       kbEnabled: body.kb_enabled ?? row.kbEnabled,
       growthEnabled: body.growth_enabled ?? row.growthEnabled,
+      socialAutoGenerateEnabled:
+        body.social_auto_generate_enabled !== undefined
+          ? Boolean(body.social_auto_generate_enabled)
+          : row.socialAutoGenerateEnabled !== false,
+      socialAutoPublishEnabled:
+        body.social_auto_publish_enabled !== undefined
+          ? Boolean(body.social_auto_publish_enabled)
+          : row.socialAutoPublishEnabled !== false,
       updatedAt: nowIso(),
     };
     db.update(schema.taskSettings).set(next).where(eq(schema.taskSettings.id, 1)).run();
+    if (body.discovery_enabled !== undefined) {
+      radarRepo.syncDiscoveryNextRunAfterFlagChange(
+        previousDiscoveryEnabled,
+        Boolean(next.discoveryEnabled),
+      );
+    }
     return this.getPayload();
   }
 
@@ -109,13 +131,7 @@ export class TaskSettingsService {
   setDiscoveryInterval(minutes: number | string) {
     const n = Number(minutes);
     if (!Number.isFinite(n) || n < 1) throw new BadRequestException('invalid discovery_interval_minutes');
-    const db = getDb();
-    const row = db.select().from(schema.pyRadarDiscoverySettings).limit(1).get();
-    if (!row) throw new BadRequestException('radar settings missing');
-    db.update(schema.pyRadarDiscoverySettings)
-      .set({ discoveryIntervalMinutes: Math.trunc(n), updatedAt: nowIso() })
-      .where(eq(schema.pyRadarDiscoverySettings.id, row.id))
-      .run();
+    radarRepo.patchDiscoverySettings('default', { intervalMinutes: Math.trunc(n) });
     return this.getPayload();
   }
 

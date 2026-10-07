@@ -15,6 +15,8 @@ export interface TaskSettingsPayload {
   discovery_info_enabled: boolean;
   kb_enabled: boolean;
   growth_enabled: boolean;
+  social_auto_generate_enabled?: boolean;
+  social_auto_publish_enabled?: boolean;
   updated_at: string;
   groups: TaskSettingsGroup[];
   monthly_leads_remaining?: number;
@@ -43,4 +45,6 @@ export type TaskSettingsPatch = Partial<{
   discovery_info_enabled: boolean;
   kb_enabled: boolean;
   growth_enabled: boolean;
+  social_auto_generate_enabled: boolean;
+  social_auto_publish_enabled: boolean;
 }>;

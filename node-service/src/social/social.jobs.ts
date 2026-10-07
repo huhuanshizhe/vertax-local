@@ -18,4 +18,10 @@ export function registerSocialJobs(processor: JobProcessor, social: SocialServic
     if (!campaignId || !generatedContentId) return { skipped: true };
     return social.handleContentJob(campaignId, generatedContentId, promptId);
   });
+
+  processor.register(JOB_NAMES.SOCIAL_PUBLISH, async (job: Job) => {
+    const generatedContentId = String(job.data.generatedContentId || '');
+    if (!generatedContentId) return { skipped: true };
+    return social.executeBrowserPublish(generatedContentId);
+  });
 }
