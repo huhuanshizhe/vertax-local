@@ -1,17 +1,18 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { DonutApiError, DonutBrowser } from '@woosau/fingerprint-browser-control';
+import { YunLoginApiError, YunLoginBrowser } from '@woosau/fingerprint-browser-control';
 import { desc, eq } from 'drizzle-orm';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { basename, dirname, resolve as pathResolve } from 'node:path';
+import { resolve as pathResolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { badRequest, notFound } from '../common/errors.js';
 import { nowIso, parseJson, toJson } from '../common/json.js';
 import { getDb, schema } from '../db/index.js';
 
-const DONUT_CONFIG_KEY = 'social.donut.config';
-const DEFAULT_DONUT_BASE_URL = 'http://127.0.0.1:10108';
+const FPB_CONFIG_KEY = 'social.fpb.config';
+const LEGACY_DONUT_CONFIG_KEY = 'social.donut.config';
+const DEFAULT_FPB_BASE_URL = 'http://localhost:50213';
 
 export const BROWSER_PLATFORMS = [
   'linkedin',
@@ -43,7 +44,7 @@ const PLATFORM_TO_OPENCLI: Record<string, string> = {
   tiktok: 'tiktok',
 };
 
-export type DonutConfig = {
+export type FpbConfig = {
   apiToken: string;
   binPath: string;
 };
@@ -69,20 +70,114 @@ function assertBrowserPlatform(platform: string): BrowserPlatformId {
   return p as BrowserPlatformId;
 }
 
+/** getCdp 返回完整地址如 http://localhost:9222；解析失败或 null → 未打开 */
+function parseCdpPort(cdp: string | null): number | null {
+  if (!cdp) return null;
+  try {
+    const port = Number(new URL(cdp).port);
+    return port > 0 ? port : null;
+  } catch {
+    return null;
+  }
+}
+
 @Injectable()
 export class SocialBrowserService {
   private readonly logger = new Logger(SocialBrowserService.name);
+  /** 进行中的 opencli 子进程：groupId:platform → ChildProcess */
+  private readonly opencliProcs = new Map<string, ChildProcess>();
+  /** 用户请求取消的 auth 任务（含 ensureProfileCdp 等待阶段） */
+  private readonly opencliCancelKeys = new Set<string>();
 
-  private getDonutBaseUrl(): string {
-    return String(process.env.DONUT_BASE_URL || '').trim() || DEFAULT_DONUT_BASE_URL;
+  private opencliAuthKey(groupId: string, platform: string): string {
+    return `${groupId}:${String(platform || '').trim().toLowerCase()}`;
   }
 
-  getDonutConfig(): DonutConfig {
-    const row = getDb()
-      .select()
-      .from(schema.appConfig)
-      .where(eq(schema.appConfig.key, DONUT_CONFIG_KEY))
-      .get();
+  private isOpencliCancelled(key: string): boolean {
+    return this.opencliCancelKeys.has(key);
+  }
+
+  private killOpencliChild(child: ChildProcess): void {
+    if (child.killed || child.exitCode != null) return;
+    const pid = child.pid;
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      /* ignore */
+    }
+    // Windows 下杀掉进程树，避免 node→opencli 残留
+    if (process.platform === 'win32' && pid) {
+      try {
+        spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+          windowsHide: true,
+          stdio: 'ignore',
+        });
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  private getFpbBaseUrl(): string {
+    return String(process.env.FPB_BASE_URL || '').trim() || DEFAULT_FPB_BASE_URL;
+  }
+
+  /** binPath 须为 exe 绝对路径 */
+  private resolveFpbExePath(binPath: string): string {
+    const raw = String(binPath || '').trim();
+    if (!raw) return '';
+    const resolved = pathResolve(raw);
+    if (!/\.exe$/i.test(resolved)) return '';
+    if (!existsSync(resolved)) return resolved; // 允许尚未落地时仍传入构造（启动时再校验）
+    try {
+      if (!statSync(resolved).isFile()) return '';
+    } catch {
+      return '';
+    }
+    return resolved;
+  }
+
+  private readConfigRow(key: string) {
+    return getDb().select().from(schema.appConfig).where(eq(schema.appConfig.key, key)).get();
+  }
+
+  private writeConfig(key: string, value: FpbConfig, description: string) {
+    const db = getDb();
+    const now = nowIso();
+    const existing = this.readConfigRow(key);
+    if (existing) {
+      db.update(schema.appConfig)
+        .set({ value: toJson(value), updatedAt: now, description })
+        .where(eq(schema.appConfig.key, key))
+        .run();
+    } else {
+      db.insert(schema.appConfig)
+        .values({
+          key,
+          value: toJson(value),
+          description,
+          updatedAt: now,
+        })
+        .run();
+    }
+  }
+
+  /** 读 FPB 配置；兼容旧 key social.donut.config 并迁移 */
+  getFpbConfig(): FpbConfig {
+    let row = this.readConfigRow(FPB_CONFIG_KEY);
+    if (!row) {
+      const legacy = this.readConfigRow(LEGACY_DONUT_CONFIG_KEY);
+      if (legacy) {
+        const parsed = parseJson<{ apiToken?: string; binPath?: string }>(legacy.value ?? '{}', {});
+        const migrated: FpbConfig = {
+          apiToken: String(parsed.apiToken || ''),
+          binPath: String(parsed.binPath || ''),
+        };
+        this.writeConfig(FPB_CONFIG_KEY, migrated, 'FPB fingerprint browser config');
+        getDb().delete(schema.appConfig).where(eq(schema.appConfig.key, LEGACY_DONUT_CONFIG_KEY)).run();
+        return migrated;
+      }
+    }
     const parsed = parseJson<{ apiToken?: string; binPath?: string }>(row?.value ?? '{}', {});
     return {
       apiToken: String(parsed.apiToken || ''),
@@ -90,221 +185,129 @@ export class SocialBrowserService {
     };
   }
 
-  /** 返回给前端时脱敏 token */
-  getDonutConfigPublic() {
-    const cfg = this.getDonutConfig();
+  getFpbConfigPublic() {
+    const cfg = this.getFpbConfig();
     return {
       apiToken: cfg.apiToken,
       binPath: cfg.binPath,
       hasToken: Boolean(cfg.apiToken),
-      baseUrl: this.getDonutBaseUrl(),
+      baseUrl: this.getFpbBaseUrl(),
     };
   }
 
-  saveDonutConfig(body: { apiToken?: string; binPath?: string }) {
-    const prev = this.getDonutConfig();
-    const next: DonutConfig = {
+  saveFpbConfig(body: { apiToken?: string; binPath?: string }) {
+    const prev = this.getFpbConfig();
+    const next: FpbConfig = {
       apiToken: body.apiToken != null ? String(body.apiToken).trim() : prev.apiToken,
       binPath: body.binPath != null ? String(body.binPath).trim() : prev.binPath,
     };
-    const db = getDb();
-    const existing = db.select().from(schema.appConfig).where(eq(schema.appConfig.key, DONUT_CONFIG_KEY)).get();
-    const now = nowIso();
-    if (existing) {
-      db.update(schema.appConfig)
-        .set({ value: toJson(next), updatedAt: now, description: 'Donut fingerprint browser config' })
-        .where(eq(schema.appConfig.key, DONUT_CONFIG_KEY))
-        .run();
-    } else {
-      db.insert(schema.appConfig)
-        .values({
-          key: DONUT_CONFIG_KEY,
-          value: toJson(next),
-          description: 'Donut fingerprint browser config',
-          updatedAt: now,
-        })
-        .run();
+    this.writeConfig(FPB_CONFIG_KEY, next, 'FPB fingerprint browser config');
+    // 清理可能残留的旧 key
+    const legacy = this.readConfigRow(LEGACY_DONUT_CONFIG_KEY);
+    if (legacy) {
+      getDb().delete(schema.appConfig).where(eq(schema.appConfig.key, LEGACY_DONUT_CONFIG_KEY)).run();
     }
-    return this.getDonutConfigPublic();
+    return this.getFpbConfigPublic();
   }
 
-  private createDonutClient(): DonutBrowser {
-    const cfg = this.getDonutConfig();
-    if (!cfg.apiToken) badRequest('请先配置指纹浏览器 API Token');
-    const launch = this.resolveDonutLaunch(cfg.binPath);
-    return new DonutBrowser({
-      baseUrl: this.getDonutBaseUrl(),
-      token: cfg.apiToken,
-      ...(launch.exeName ? { exeName: launch.exeName } : {}),
+  private createFpbClient(): YunLoginBrowser {
+    const cfg = this.getFpbConfig();
+    const exePath = this.resolveFpbExePath(cfg.binPath);
+    if (!exePath) badRequest('请先配置指纹浏览器 exe 路径');
+    return new YunLoginBrowser({
+      exePath,
+      baseUrl: this.getFpbBaseUrl(),
+      ...(cfg.apiToken ? { token: cfg.apiToken } : {}),
     });
   }
 
-  /** binPath 可为 exe 绝对路径或目录（兼容旧配置） */
-  private resolveDonutLaunch(binPath: string): { dir: string; exeName?: string } {
-    const raw = String(binPath || '').trim();
-    if (!raw) return { dir: '' };
-    const resolved = pathResolve(raw);
-    const looksLikeFile =
-      /\.exe$/i.test(resolved) ||
-      (existsSync(resolved) && (() => {
-        try {
-          return statSync(resolved).isFile();
-        } catch {
-          return false;
-        }
-      })());
-    if (looksLikeFile) {
-      return { dir: dirname(resolved), exeName: basename(resolved) };
-    }
-    return { dir: resolved };
-  }
-
-  /** 将 getBrowsersVersions 原始返回规范为版本字符串列表 */
-  private normalizeBrowserVersions(raw: unknown): string[] {
-    if (raw == null) return [];
-    if (Array.isArray(raw)) {
-      return raw.map((v) => String(v ?? '').trim()).filter(Boolean);
-    }
-    if (typeof raw === 'object') {
-      const entries = Object.entries(raw as Record<string, unknown>);
-      if (entries.length === 0) return [];
-      const out: string[] = [];
-      for (const [key, value] of entries) {
-        if (Array.isArray(value)) {
-          for (const item of value) {
-            const s = String(item ?? '').trim();
-            if (s) out.push(s);
-          }
-        } else if (value != null && String(value).trim()) {
-          // map: version -> meta，优先用 key（版本号）
-          const k = String(key).trim();
-          if (k && k !== 'versions' && k !== 'data') out.push(k);
-          else out.push(String(value).trim());
-        } else if (String(key).trim()) {
-          out.push(String(key).trim());
-        }
-      }
-      return out;
-    }
-    const single = String(raw).trim();
-    return single ? [single] : [];
-  }
-
   async getBrowserStatus() {
-    const cfg = this.getDonutConfig();
-    if (!cfg.apiToken) {
+    const cfg = this.getFpbConfig();
+    const configured = Boolean(cfg.binPath);
+    if (!configured) {
       return {
         running: false,
         configured: false,
-        tokenOk: false,
-        coreReady: false,
-        versions: [] as string[],
-        message: '未配置 API Token',
+        available: false as boolean | null,
+        message: '未配置指纹浏览器 exe 路径',
       };
     }
     try {
-      const client = this.createDonutClient();
+      const client = this.createFpbClient();
       const running = await client.isRunning();
-      const configured = Boolean(cfg.apiToken && cfg.binPath);
       if (!running) {
         return {
           running: false,
-          configured,
-          tokenOk: null as boolean | null,
-          coreReady: null as boolean | null,
-          versions: [] as string[],
+          configured: true,
+          available: null as boolean | null,
         };
       }
-
-      // 运行中：探测 token + 浏览器核心
       try {
-        const raw = await client.getBrowsersVersions();
-        const versions = this.normalizeBrowserVersions(raw);
-        if (versions.length === 0) {
-          return {
-            running: true,
-            configured,
-            tokenOk: true,
-            coreReady: false,
-            versions: [],
-            message: '浏览器核心未下载，请在指纹浏览器中下载核心后再试',
-          };
-        }
+        const available = await client.isAvailable();
         return {
           running: true,
-          configured,
-          tokenOk: true,
-          coreReady: true,
-          versions,
+          configured: true,
+          available,
+          ...(available ? {} : { message: '指纹浏览器 API 不可用，请检查客户端是否已就绪' }),
         };
       } catch (err) {
-        if (err instanceof DonutApiError && err.status === 401) {
+        if (err instanceof YunLoginApiError && err.status === 401) {
           return {
             running: true,
-            configured,
-            tokenOk: false,
-            coreReady: false,
-            versions: [] as string[],
+            configured: true,
+            available: false,
             message: 'API Token 不正确，请检查浏览器配置',
           };
         }
-        // 200 空体返回 undefined 已在上方处理；其它错误给出可读提示
-        this.logger.warn(
-          `Donut getBrowsersVersions failed: ${err instanceof Error ? err.message : err}`,
-        );
-        const status = err instanceof DonutApiError ? err.status : undefined;
+        this.logger.warn(`FPB isAvailable failed: ${err instanceof Error ? err.message : err}`);
         return {
           running: true,
-          configured,
-          tokenOk: status === 401 ? false : null,
-          coreReady: false,
-          versions: [] as string[],
-          message:
-            status === 401
-              ? 'API Token 不正确，请检查浏览器配置'
-              : '无法获取浏览器核心版本（可能核心未下载或接口异常）',
+          configured: true,
+          available: false,
+          message: err instanceof Error ? err.message : '无法探测指纹浏览器 API',
         };
       }
     } catch (err) {
-      this.logger.warn(`Donut isRunning failed: ${err instanceof Error ? err.message : err}`);
+      this.logger.warn(`FPB isRunning failed: ${err instanceof Error ? err.message : err}`);
       return {
         running: false,
-        configured: Boolean(cfg.apiToken && cfg.binPath),
-        tokenOk: null as boolean | null,
-        coreReady: null as boolean | null,
-        versions: [] as string[],
+        configured: true,
+        available: null as boolean | null,
         message: err instanceof Error ? err.message : String(err),
       };
     }
   }
 
   async startBrowser() {
-    const cfg = this.getDonutConfig();
-    if (!cfg.apiToken) badRequest('请先配置指纹浏览器 API Token');
-    if (!cfg.binPath) badRequest('请先配置指纹浏览器 exe 路径');
-    const launch = this.resolveDonutLaunch(cfg.binPath);
-    if (!launch.dir) badRequest('请先配置指纹浏览器 exe 路径');
-    const client = this.createDonutClient();
-    await client.start(launch.dir);
+    const cfg = this.getFpbConfig();
+    const exePath = this.resolveFpbExePath(cfg.binPath);
+    if (!exePath) badRequest('请先配置指纹浏览器 exe 路径');
+    if (!existsSync(exePath)) badRequest('指纹浏览器 exe 不存在，请重新选择路径');
+    const client = this.createFpbClient();
+    await client.start();
     return this.getBrowserStatus();
   }
 
   async listProfiles() {
-    const client = this.createDonutClient();
-    const { profiles, total } = await client.listProfilesWithProxies();
-    return {
-      total,
-      profiles: profiles.map((p) => ({
-        id: p.id,
-        name: p.name,
-        browser: p.browser,
-        version: p.version,
-        proxyId: p.proxy_id ?? null,
-        remoteDebuggingPort: p.remote_debugging_port ?? null,
-        isOpen: p.remote_debugging_port != null && Number(p.remote_debugging_port) > 0,
-        proxy: p.proxy,
-      })),
-    };
+    const client = this.createFpbClient();
+    const { profiles, total } = await client.listProfiles();
+    const enriched = await Promise.all(
+      profiles.map(async (p) => {
+        let port: number | null = null;
+        try {
+          port = parseCdpPort(await client.getCdp(p.id));
+        } catch (err) {
+          this.logger.warn(`FPB getCdp(${p.id}) failed: ${err instanceof Error ? err.message : err}`);
+        }
+        return {
+          id: p.id,
+          name: p.name,
+          remoteDebuggingPort: port,
+          isOpen: port != null,
+        };
+      }),
+    );
+    return { total, profiles: enriched };
   }
 
   // ── Account groups ──────────────────────────────────────────
@@ -502,50 +505,75 @@ export class SocialBrowserService {
     return existing;
   }
 
-  private async ensureProfilePort(profileId: string, homeUrl: string): Promise<number> {
-    const client = this.createDonutClient();
-    let profile = await client.getProfile(profileId);
-    let port = profile.remote_debugging_port ?? null;
-    if (port == null || Number(port) <= 0) {
-      await client.openUrl(profileId, homeUrl);
-      // 稍等 CDP 就绪
+  /** 返回 getCdp 完整地址（如 http://127.0.0.1:9222）；必要时先 openProfile */
+  private async ensureProfileCdp(profileId: string, opts?: { cancelKey?: string }): Promise<string> {
+    const client = this.createFpbClient();
+    const throwIfCancelled = () => {
+      if (opts?.cancelKey && this.isOpencliCancelled(opts.cancelKey)) {
+        badRequest('已取消');
+      }
+    };
+    throwIfCancelled();
+    let cdp = String((await client.getCdp(profileId)) || '').trim() || null;
+    if (!cdp || parseCdpPort(cdp) == null) {
+      throwIfCancelled();
+      await client.openProfile(profileId);
       for (let i = 0; i < 20; i++) {
+        throwIfCancelled();
         await new Promise((r) => setTimeout(r, 500));
-        profile = await client.getProfile(profileId);
-        port = profile.remote_debugging_port ?? null;
-        if (port != null && Number(port) > 0) break;
+        cdp = String((await client.getCdp(profileId)) || '').trim() || null;
+        if (cdp && parseCdpPort(cdp) != null) break;
       }
     }
-    if (port == null || Number(port) <= 0) {
-      badRequest('无法获取 profile 的 remote_debugging_port，请先打开窗口');
+    throwIfCancelled();
+    if (!cdp || parseCdpPort(cdp) == null) {
+      badRequest('无法获取 profile 的 CDP 地址，请先打开窗口');
     }
-    return Number(port);
+    return cdp!;
   }
 
   async openWindow(groupId: string, platformRaw: string) {
     const platform = assertBrowserPlatform(platformRaw);
     const binding = this.requireBinding(groupId, platform);
     const homeUrl = PLATFORM_HOME_URL[platform];
-    const client = this.createDonutClient();
-    await client.openUrl(binding.profileId!, homeUrl);
-    const profile = await client.getProfile(binding.profileId!);
-    const port = profile.remote_debugging_port ?? null;
+    const client = this.createFpbClient();
+    await client.openProfile(binding.profileId!);
+    let cdp: string | null = null;
+    for (let i = 0; i < 20; i++) {
+      cdp = String((await client.getCdp(binding.profileId!)) || '').trim() || null;
+      if (cdp && parseCdpPort(cdp) != null) break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    const port = parseCdpPort(cdp);
     return {
       ok: true,
       profileId: binding.profileId,
       remoteDebuggingPort: port,
-      isOpen: port != null && Number(port) > 0,
+      isOpen: port != null,
       url: homeUrl,
     };
   }
 
-  private async spawnOpencli(args: string[]): Promise<{ ok: boolean; stdout: string; stderr: string; exitCode: number | null }> {
+  private async spawnOpencli(
+    args: string[],
+    opts?: { trackKey?: string },
+  ): Promise<{ ok: boolean; cancelled: boolean; stdout: string; stderr: string; exitCode: number | null }> {
     const mainJs = resolveOpencliMain();
+    const trackKey = opts?.trackKey;
     return new Promise((resolve) => {
+      if (trackKey) {
+        const prev = this.opencliProcs.get(trackKey);
+        if (prev) this.killOpencliChild(prev);
+        if (this.isOpencliCancelled(trackKey)) {
+          resolve({ ok: false, cancelled: true, stdout: '', stderr: '已取消', exitCode: null });
+          return;
+        }
+      }
       const child = spawn(process.execPath, [mainJs, ...args], {
         env: { ...process.env },
         windowsHide: true,
       });
+      if (trackKey) this.opencliProcs.set(trackKey, child);
       let stdout = '';
       let stderr = '';
       child.stdout?.on('data', (d) => {
@@ -555,12 +583,40 @@ export class SocialBrowserService {
         stderr += String(d);
       });
       child.on('error', (err) => {
-        resolve({ ok: false, stdout, stderr: err.message, exitCode: null });
+        if (trackKey && this.opencliProcs.get(trackKey) === child) this.opencliProcs.delete(trackKey);
+        resolve({
+          ok: false,
+          cancelled: Boolean(trackKey && this.isOpencliCancelled(trackKey)),
+          stdout,
+          stderr: err.message,
+          exitCode: null,
+        });
       });
       child.on('close', (code) => {
-        resolve({ ok: code === 0, stdout, stderr, exitCode: code });
+        if (trackKey && this.opencliProcs.get(trackKey) === child) this.opencliProcs.delete(trackKey);
+        const cancelled = Boolean(trackKey && this.isOpencliCancelled(trackKey));
+        resolve({
+          ok: code === 0 && !cancelled,
+          cancelled,
+          stdout,
+          stderr,
+          exitCode: code,
+        });
       });
     });
+  }
+
+  /** 取消进行中的 login/whoami（杀掉 opencli spawn；等待 CDP 时也会中断） */
+  cancelOpencliAuth(groupId: string, platformRaw: string) {
+    const platform = assertBrowserPlatform(platformRaw);
+    const key = this.opencliAuthKey(groupId, platform);
+    this.opencliCancelKeys.add(key);
+    const child = this.opencliProcs.get(key);
+    if (child) {
+      this.killOpencliChild(child);
+      this.opencliProcs.delete(key);
+    }
+    return { cancelled: true };
   }
 
   private parseOpencliIdentity(stdout: string): {
@@ -614,42 +670,52 @@ export class SocialBrowserService {
   private async runOpencliAuth(groupId: string, platformRaw: string, action: 'login' | 'whoami') {
     const platform = assertBrowserPlatform(platformRaw);
     const binding = this.requireBinding(groupId, platform);
-    const homeUrl = PLATFORM_HOME_URL[platform];
-    const port = await this.ensureProfilePort(binding.profileId!, homeUrl);
-    const site = mapPlatformToOpencli(platform);
-    const cdp = `http://127.0.0.1:${port}`;
-    const result = await this.spawnOpencli([
-      site,
-      action,
-      '--cdp-endpoint',
-      cdp,
-      '--format',
-      'json',
-    ]);
-    const parsed = this.parseOpencliIdentity(result.stdout);
-    if (!result.ok && !parsed.connected) {
-      const detail = result.stderr || parsed.message || `opencli ${action} 失败`;
-      badRequest(detail.slice(0, 800));
+    const trackKey = this.opencliAuthKey(groupId, platform);
+    this.opencliCancelKeys.delete(trackKey);
+    try {
+      const cdp = await this.ensureProfileCdp(binding.profileId!, { cancelKey: trackKey });
+      const site = mapPlatformToOpencli(platform);
+      // --cdp-endpoint 是 opencli 根级参数，必须放在 site/action 之前
+      // 正确：opencli --cdp-endpoint <url> facebook login -f json
+      // 错误：opencli facebook login --cdp-endpoint <url>（unknown option）
+      const result = await this.spawnOpencli(
+        ['--cdp-endpoint', cdp, site, action, '--format', 'json'],
+        { trackKey },
+      );
+      if (result.cancelled || this.isOpencliCancelled(trackKey)) {
+        badRequest('已取消');
+      }
+      const parsed = this.parseOpencliIdentity(result.stdout);
+      if (!result.ok && !parsed.connected) {
+        const detail = result.stderr || parsed.message || `opencli ${action} 失败`;
+        badRequest(detail.slice(0, 800));
+      }
+      const now = nowIso();
+      getDb()
+        .update(schema.socialBrowserBinding)
+        .set({
+          connected: parsed.connected,
+          accountName: parsed.accountName,
+          accountMeta: toJson(parsed.meta),
+          lastCheckedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(schema.socialBrowserBinding.id, binding.id))
+        .run();
+      return {
+        ...this.getGroup(groupId),
+        lastAction: action,
+        opencliOk: result.ok,
+        remoteDebuggingPort: parseCdpPort(cdp),
+        identity: parsed,
+      };
+    } finally {
+      this.opencliCancelKeys.delete(trackKey);
+      const child = this.opencliProcs.get(trackKey);
+      if (child) {
+        this.opencliProcs.delete(trackKey);
+      }
     }
-    const now = nowIso();
-    getDb()
-      .update(schema.socialBrowserBinding)
-      .set({
-        connected: parsed.connected,
-        accountName: parsed.accountName,
-        accountMeta: toJson(parsed.meta),
-        lastCheckedAt: now,
-        updatedAt: now,
-      })
-      .where(eq(schema.socialBrowserBinding.id, binding.id))
-      .run();
-    return {
-      ...this.getGroup(groupId),
-      lastAction: action,
-      opencliOk: result.ok,
-      remoteDebuggingPort: port,
-      identity: parsed,
-    };
   }
 
   login(groupId: string, platform: string) {

@@ -12,6 +12,7 @@ import {
   Settings2,
   Trash2,
   FileSearch,
+  X,
 } from "lucide-react";
 import { PlatformIcon } from "@/components/social/platform-icon";
 import { toast } from "sonner";
@@ -25,6 +26,7 @@ import {
   getBrowserStatus,
   listAccountGroups,
   listBrowserProfiles,
+  cancelBrowserBindingAuth,
   loginBrowserBinding,
   openBrowserBindingWindow,
   saveBrowserConfig,
@@ -32,13 +34,17 @@ import {
   upsertBrowserBinding,
   whoamiBrowserBinding,
   clearBrowserBinding,
-  type DonutBrowserConfig,
-  type DonutBrowserStatus,
-  type DonutProfile,
+  type FpbBrowserConfig,
+  type FpbBrowserStatus,
+  type FpbProfile,
   type SocialAccountGroup,
   type SocialAccountGroupDetail,
   type SocialBrowserBinding,
 } from "@/lib/social/browser-integration-client";
+import {
+  readFpbBrowserPageCache,
+  writeFpbBrowserPageCache,
+} from "@/lib/social/fpb-browser-page-cache";
 
 function formatLastCheckedAt(value?: string | null) {
   if (!value) return "尚未检查";
@@ -48,13 +54,21 @@ function formatLastCheckedAt(value?: string | null) {
 }
 
 export default function SocialBrowserIntegrationsPage() {
-  const [groups, setGroups] = useState<SocialAccountGroup[]>([]);
-  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
-  const [groupDetail, setGroupDetail] = useState<SocialAccountGroupDetail | null>(null);
-  const [profiles, setProfiles] = useState<DonutProfile[]>([]);
-  const [browserStatus, setBrowserStatus] = useState<DonutBrowserStatus | null>(null);
-  const [browserConfig, setBrowserConfig] = useState<DonutBrowserConfig | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [bootCache] = useState(() => readFpbBrowserPageCache());
+  const [groups, setGroups] = useState<SocialAccountGroup[]>(() => bootCache?.groups ?? []);
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(() => bootCache?.activeGroupId ?? null);
+  const [groupDetail, setGroupDetail] = useState<SocialAccountGroupDetail | null>(
+    () => bootCache?.groupDetail ?? null,
+  );
+  const [profiles, setProfiles] = useState<FpbProfile[]>(() => bootCache?.profiles ?? []);
+  const [browserStatus, setBrowserStatus] = useState<FpbBrowserStatus | null>(
+    () => bootCache?.browserStatus ?? null,
+  );
+  const [browserConfig, setBrowserConfig] = useState<FpbBrowserConfig | null>(
+    () => bootCache?.browserConfig ?? null,
+  );
+  /** 有 session 缓存则不白屏；后台静默刷新 */
+  const [loading, setLoading] = useState(() => !bootCache);
   const [refreshing, setRefreshing] = useState(false);
   const [starting, setStarting] = useState(false);
   const [creatingGroup, setCreatingGroup] = useState(false);
@@ -66,6 +80,9 @@ export default function SocialBrowserIntegrationsPage() {
   /** 同步锁：避免连点打开多个系统对话框 */
   const pickingExeLockRef = useRef(false);
   const [busyMap, setBusyMap] = useState<Record<string, string>>({});
+  /** 用户主动取消的平台，login/whoami 收尾时抑制错误 toast */
+  const cancelledAuthRef = useRef<Set<string>>(new Set());
+  const hadSessionCacheRef = useRef(Boolean(bootCache));
 
   const profileMetaMap = useMemo(() => {
     const map = new Map<string, { isOpen: boolean; cdpPort: number | null }>();
@@ -78,6 +95,18 @@ export default function SocialBrowserIntegrationsPage() {
     }
     return map;
   }, [profiles]);
+
+  /** 页面关键态写入 sessionStorage，供下次同会话秒开 */
+  useEffect(() => {
+    writeFpbBrowserPageCache({
+      profiles,
+      browserStatus,
+      browserConfig,
+      groups,
+      activeGroupId,
+      groupDetail,
+    });
+  }, [profiles, browserStatus, browserConfig, groups, activeGroupId, groupDetail]);
 
   const loadAll = useCallback(async (opts?: { silent?: boolean }) => {
     if (!opts?.silent) setLoading(true);
@@ -93,7 +122,7 @@ export default function SocialBrowserIntegrationsPage() {
         listAccountGroups().catch(() => [] as SocialAccountGroup[]),
         listBrowserProfiles()
           .then((r) => r.profiles)
-          .catch(() => [] as DonutProfile[]),
+          .catch(() => [] as FpbProfile[]),
       ]);
       setBrowserStatus(status);
       setBrowserConfig(config);
@@ -120,14 +149,19 @@ export default function SocialBrowserIntegrationsPage() {
   }, [activeGroupId]);
 
   useEffect(() => {
-    void loadAll();
+    // 有缓存：静默刷新，避免白屏；无缓存：正常 loading
+    void loadAll({ silent: hadSessionCacheRef.current });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅首屏
   }, []);
 
   useEffect(() => {
-    /** 每 5s 轮询：浏览器 running（含核心版本探测）+ profiles（已打开 / CDP 端口） */
-    const POLL_MS = 5000;
-    const timer = window.setInterval(() => {
+    /** 每 10s 轮询；上一轮未完成则跳过，避免堆积 */
+    const POLL_MS = 10000;
+    let cancelled = false;
+    let inFlight = false;
+    const tick = () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
       void Promise.all([
         getBrowserStatus()
           .then(setBrowserStatus)
@@ -135,9 +169,15 @@ export default function SocialBrowserIntegrationsPage() {
         listBrowserProfiles()
           .then((r) => setProfiles(r.profiles))
           .catch(() => undefined),
-      ]);
-    }, POLL_MS);
-    return () => window.clearInterval(timer);
+      ]).finally(() => {
+        inFlight = false;
+      });
+    };
+    const timer = window.setInterval(tick, POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, []);
 
   const selectGroup = async (id: string) => {
@@ -189,9 +229,7 @@ export default function SocialBrowserIntegrationsPage() {
     }
   };
 
-  const isBrowserConfigured = Boolean(
-    (browserConfig?.binPath || "").trim() && (browserConfig?.apiToken || "").trim(),
-  );
+  const isBrowserConfigured = Boolean((browserConfig?.binPath || "").trim());
 
   const handleStartBrowser = async () => {
     if (!isBrowserConfigured) {
@@ -247,10 +285,6 @@ export default function SocialBrowserIntegrationsPage() {
   const handleSaveConfig = async () => {
     if (!configDraft.binPath.trim()) {
       toast.error("请选择 EXE 文件");
-      return;
-    }
-    if (!configDraft.apiToken.trim()) {
-      toast.error("请填写 API Token");
       return;
     }
     setConfigSaving(true);
@@ -318,8 +352,30 @@ export default function SocialBrowserIntegrationsPage() {
     }
   };
 
+  const handleCancelAuth = async (platform: string) => {
+    if (!activeGroupId) return;
+    cancelledAuthRef.current.add(platform);
+    try {
+      await cancelBrowserBindingAuth(activeGroupId, platform);
+      toast.message("已取消连接");
+    } catch (err) {
+      cancelledAuthRef.current.delete(platform);
+      toast.error(err instanceof Error ? err.message : "取消失败");
+    }
+  };
+
+  const isAuthCancelledError = (platform: string, msg: string) => {
+    if (cancelledAuthRef.current.has(platform)) return true;
+    return msg.includes("已取消");
+  };
+
   const handleLogin = async (platform: string) => {
     if (!activeGroupId) return;
+    if (busyMap[platform] === "login") {
+      await handleCancelAuth(platform);
+      return;
+    }
+    cancelledAuthRef.current.delete(platform);
     setBusy(platform, "login");
     try {
       const detail = await loginBrowserBinding(activeGroupId, platform);
@@ -327,19 +383,28 @@ export default function SocialBrowserIntegrationsPage() {
       const profileRes = await listBrowserProfiles().catch(() => null);
       if (profileRes) setProfiles(profileRes.profiles);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "连接失败");
-      try {
-        await refreshGroupDetail(activeGroupId);
-      } catch {
-        /* ignore */
+      const msg = err instanceof Error ? err.message : "连接失败";
+      if (!isAuthCancelledError(platform, msg)) {
+        toast.error(msg);
+        try {
+          await refreshGroupDetail(activeGroupId);
+        } catch {
+          /* ignore */
+        }
       }
     } finally {
+      cancelledAuthRef.current.delete(platform);
       setBusy(platform, null);
     }
   };
 
   const handleWhoami = async (platform: string) => {
     if (!activeGroupId) return;
+    if (busyMap[platform] === "whoami") {
+      await handleCancelAuth(platform);
+      return;
+    }
+    cancelledAuthRef.current.delete(platform);
     setBusy(platform, "whoami");
     try {
       const detail = await whoamiBrowserBinding(activeGroupId, platform);
@@ -347,8 +412,10 @@ export default function SocialBrowserIntegrationsPage() {
       const profileRes = await listBrowserProfiles().catch(() => null);
       if (profileRes) setProfiles(profileRes.profiles);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "刷新失败");
+      const msg = err instanceof Error ? err.message : "刷新失败";
+      if (!isAuthCancelledError(platform, msg)) toast.error(msg);
     } finally {
+      cancelledAuthRef.current.delete(platform);
       setBusy(platform, null);
     }
   };
@@ -367,11 +434,8 @@ export default function SocialBrowserIntegrationsPage() {
   };
 
   const running = Boolean(browserStatus?.running);
-  const versions = browserStatus?.versions || [];
-  const statusHint =
-    running && versions.length > 0
-      ? `核心 ${versions.slice(0, 4).join(" / ")}${versions.length > 4 ? "…" : ""}`
-      : null;
+  const available = browserStatus?.available === true;
+  const statusHint = running ? (available ? "API 可用" : "API 不可用") : null;
   const bindingsByPlatform = useMemo(() => {
     const map = new Map<string, SocialBrowserBinding>();
     for (const p of groupDetail?.platforms || []) map.set(p.platform, p);
@@ -391,7 +455,7 @@ export default function SocialBrowserIntegrationsPage() {
           <div className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-xl border border-[#E8E0D0] bg-white px-3 py-2 text-sm">
             <span
               className={`inline-block h-2 w-2 shrink-0 rounded-full ${
-                running && browserStatus?.coreReady
+                running && available
                   ? "bg-emerald-500"
                   : running
                     ? "bg-amber-400"
@@ -439,7 +503,7 @@ export default function SocialBrowserIntegrationsPage() {
       {browserStatus?.message ? (
         <div
           className={`rounded-xl border px-4 py-2 text-sm ${
-            browserStatus.tokenOk === false
+            running && !available
               ? "border-red-200 bg-red-50 text-red-800"
               : "border-amber-200 bg-amber-50 text-amber-800"
           }`}
@@ -569,9 +633,10 @@ export default function SocialBrowserIntegrationsPage() {
                         </div>
                       ) : (
                         <select
-                          className="w-36 rounded-lg border border-[#E8E0D0] bg-white px-2.5 py-1.5 text-sm text-[#0B1B2B]"
+                          className="w-36 rounded-lg border border-[#E8E0D0] bg-white px-2.5 py-1.5 text-sm text-[#0B1B2B] disabled:cursor-not-allowed disabled:opacity-50"
                           value={profileId}
-                          disabled={Boolean(busy)}
+                          disabled={!running || Boolean(busy)}
+                          title={!running ? "请先启动浏览器" : undefined}
                           onChange={(e) => {
                             void handleBindProfile(plat.id, e.target.value);
                           }}
@@ -589,10 +654,16 @@ export default function SocialBrowserIntegrationsPage() {
                     <div className="flex shrink-0 flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        disabled={!profileId || Boolean(busy)}
+                        disabled={!running || !profileId || Boolean(busy)}
                         onClick={() => void handleOpenWindow(plat.id)}
-                        title={cdpPort != null ? `打开窗口 · CDP :${cdpPort}` : "打开窗口"}
-                        className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                        title={
+                          !running
+                            ? "请先启动浏览器"
+                            : cdpPort != null
+                              ? `打开窗口 · CDP :${cdpPort}`
+                              : "打开窗口"
+                        }
+                        className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
                           isOpen
                             ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
                             : "border-[#E8E0D0] text-slate-500 hover:bg-slate-50 hover:text-slate-700"
@@ -606,16 +677,25 @@ export default function SocialBrowserIntegrationsPage() {
                         <>
                           <button
                             type="button"
-                            disabled={Boolean(busy)}
+                            disabled={busy === "whoami" ? false : !running || Boolean(busy)}
                             onClick={() => void handleWhoami(plat.id)}
-                            title="刷新状态"
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E8E0D0] text-slate-400 transition-colors hover:bg-slate-50 hover:text-slate-600 disabled:opacity-50"
+                            title={
+                              busy === "whoami"
+                                ? "取消"
+                                : !running
+                                  ? "请先启动浏览器"
+                                  : "刷新状态"
+                            }
+                            className="group inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#E8E0D0] text-slate-400 transition-colors hover:bg-slate-50 hover:text-slate-600 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             {busy === "whoami" ? (
-                              <Loader2 size={13} className="animate-spin" />
+                              <Loader2 size={13} className="animate-spin group-hover:hidden" />
                             ) : (
                               <RefreshCw size={13} />
                             )}
+                            {busy === "whoami" ? (
+                              <span className="hidden text-[10px] font-medium text-red-500 group-hover:inline">取消</span>
+                            ) : null}
                           </button>
                           <button
                             type="button"
@@ -628,12 +708,31 @@ export default function SocialBrowserIntegrationsPage() {
                           </button>
                           <button
                             type="button"
-                            disabled={Boolean(busy)}
+                            disabled={busy === "login" ? false : !running || Boolean(busy)}
                             onClick={() => void handleLogin(plat.id)}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E8E0D0] bg-white px-3 py-2 text-sm font-medium text-slate-600 transition-colors hover:border-[#D4AF37]/35 hover:text-[#9A7A1C] disabled:opacity-50"
+                            title={
+                              busy === "login"
+                                ? "取消"
+                                : !running
+                                  ? "请先启动浏览器"
+                                  : "重新连接"
+                            }
+                            className="group inline-flex min-w-[6.5rem] items-center justify-center gap-1.5 rounded-lg border border-[#E8E0D0] bg-white px-3 py-2 text-sm font-medium text-slate-600 transition-colors hover:border-red-200 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-50"
                           >
-                            {busy === "login" ? <Loader2 size={14} className="animate-spin" /> : null}
-                            重新连接
+                            {busy === "login" ? (
+                              <>
+                                <span className="inline-flex items-center gap-1.5 group-hover:hidden">
+                                  <Loader2 size={14} className="animate-spin" />
+                                  重新连接
+                                </span>
+                                <span className="hidden items-center gap-1.5 group-hover:inline-flex">
+                                  <X size={14} />
+                                  取消
+                                </span>
+                              </>
+                            ) : (
+                              "重新连接"
+                            )}
                           </button>
                           <span className="inline-flex items-center gap-1 px-1 text-sm font-medium text-emerald-700">
                             <CheckCircle2 size={14} />
@@ -643,16 +742,40 @@ export default function SocialBrowserIntegrationsPage() {
                       ) : (
                         <button
                           type="button"
-                          disabled={!profileId || Boolean(busy)}
+                          disabled={
+                            busy === "login" ? false : !running || !profileId || Boolean(busy)
+                          }
                           onClick={() => void handleLogin(plat.id)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#0B1B2B] bg-[#0B1B2B] px-4 py-2 text-sm font-medium text-white transition-all hover:bg-[#162D44] disabled:cursor-not-allowed disabled:opacity-50"
+                          title={
+                            busy === "login"
+                              ? "取消"
+                              : !running
+                                ? "请先启动浏览器"
+                                : "去连接"
+                          }
+                          className={`group inline-flex min-w-[6.5rem] items-center justify-center gap-1.5 rounded-lg border px-4 py-2 text-sm font-medium transition-all disabled:cursor-not-allowed ${
+                            busy === "login"
+                              ? "border-[#0B1B2B] bg-[#0B1B2B] text-white opacity-80 hover:border-red-600 hover:bg-red-600 hover:opacity-100"
+                              : "border-[#0B1B2B] bg-[#0B1B2B] text-white hover:bg-[#162D44] disabled:opacity-50"
+                          }`}
                         >
                           {busy === "login" ? (
-                            <Loader2 size={14} className="animate-spin" />
+                            <>
+                              <span className="inline-flex items-center gap-1.5 group-hover:hidden">
+                                <Loader2 size={14} className="animate-spin" />
+                                去连接
+                              </span>
+                              <span className="hidden items-center gap-1.5 group-hover:inline-flex">
+                                <X size={14} />
+                                取消
+                              </span>
+                            </>
                           ) : (
-                            <ExternalLink size={14} />
+                            <>
+                              <ExternalLink size={14} />
+                              去连接
+                            </>
                           )}
-                          去连接
                         </button>
                       )}
                     </div>
@@ -705,14 +828,14 @@ export default function SocialBrowserIntegrationsPage() {
           <div className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-xl">
             <h3 className="text-lg font-semibold text-[#0B1B2B]">指纹浏览器配置</h3>
             <p className="mt-1 text-xs text-slate-500">
-              API Base：{browserConfig?.baseUrl || "http://127.0.0.1:10108"}（环境变量 DONUT_BASE_URL）
+              API Base：{browserConfig?.baseUrl || "http://localhost:50213"}（环境变量 FPB_BASE_URL）
             </p>
             <label className="mt-4 block text-sm text-slate-600">
               EXE 文件
               <div className="mt-1.5 flex gap-2">
                 <div className="min-w-0 flex-1 truncate rounded-xl border border-[#E8E0D0] bg-[#FCFAF7] px-3 py-2 text-sm font-mono text-[#0B1B2B]">
                   {configDraft.binPath || (
-                    <span className="font-sans text-slate-400">尚未选择（请选择 Donut.exe）</span>
+                    <span className="font-sans text-slate-400">尚未选择（请选择 YunLogin.exe）</span>
                   )}
                 </div>
                 <button
@@ -727,12 +850,12 @@ export default function SocialBrowserIntegrationsPage() {
               </div>
             </label>
             <label className="mt-3 block text-sm text-slate-600">
-              API Token
+              API Token（可选）
               <input
                 className="mt-1.5 w-full rounded-xl border border-[#E8E0D0] px-3 py-2 text-sm font-mono"
                 value={configDraft.apiToken}
                 onChange={(e) => setConfigDraft((d) => ({ ...d, apiToken: e.target.value }))}
-                placeholder="本地 API Token"
+                placeholder="可选 Bearer Token"
               />
             </label>
             <div className="mt-5 flex justify-end gap-2">

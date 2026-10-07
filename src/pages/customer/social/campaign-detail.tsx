@@ -43,6 +43,7 @@ import {
   fetchWebpageContent,
   parseUploadedFile,
   updateCampaign,
+  deleteCampaign,
   getStrategy,
   getResourceFilePath,
   getResourceFileUrl,
@@ -58,7 +59,6 @@ import {
   retryGeneratedContent,
   updateGeneratedContentPlatforms,
   updateGeneratedContentScheduledAt,
-  updateGeneratedContentAccountGroup,
   type SocialCampaign,
   type CampaignResourceItem,
   type WebpageFetchResult,
@@ -123,6 +123,7 @@ function getStatusBadge(status: string | null | undefined) {
   const map: Record<string, { label: string; bg: string; text: string }> = {
     active: { label: "进行中", bg: "bg-blue-50 text-blue-700 border-blue-200", text: "text-blue-700" },
     posting: { label: "发布中", bg: "bg-blue-50 text-blue-700 border-blue-200", text: "text-blue-700" },
+    pending: { label: "未开始", bg: "bg-amber-50 text-amber-700 border-amber-200", text: "text-amber-700" },
     upcoming: { label: "即将开始", bg: "bg-violet-50 text-violet-700 border-violet-200", text: "text-violet-700" },
     draft: { label: "未排期", bg: "bg-slate-50 text-slate-500 border-slate-200", text: "text-slate-500" },
     ended: { label: "已结束", bg: "bg-slate-50 text-slate-400 border-slate-200", text: "text-slate-400" },
@@ -177,6 +178,13 @@ function getEndDateFieldError(start: string, end: string): string | undefined {
 // ─── Components ──────────────────────────────────────────
 
 // Prompt Card (for non-active campaigns)
+function platformsEqual(a: string[], b: string[]) {
+  if (a.length !== b.length) return false;
+  const sa = [...a].sort();
+  const sb = [...b].sort();
+  return sa.every((p, i) => p === sb[i]);
+}
+
 function PromptCard({
   prompt,
   campaign,
@@ -190,9 +198,6 @@ function PromptCard({
   isGeneratingContent,
   generated,
   onScrollToContent,
-  linkedContent,
-  accountGroups,
-  onAccountGroupChange,
 }: {
   prompt: ContentPrompt;
   campaign: SocialCampaign;
@@ -202,7 +207,7 @@ function PromptCard({
   onUpdate: (
     id: string,
     updates: {
-      scheduledAt?: string;
+      scheduledAt?: string | null;
       platforms?: string[];
       textPrompt?: string;
       imagePrompt?: string;
@@ -216,9 +221,6 @@ function PromptCard({
   isGeneratingContent?: boolean;
   generated?: boolean;
   onScrollToContent?: (promptId: string) => void;
-  linkedContent?: GeneratedContent | null;
-  accountGroups: SocialAccountGroup[];
-  onAccountGroupChange?: (gcId: string, accountGroupId: string | null) => void | Promise<void>;
 }) {
   const typeLabel = CONTENT_TYPE_LABELS[prompt.contentType] || prompt.contentType;
   const isGenerating = prompt.status === "generating" || prompt.status === "processing";
@@ -236,13 +238,7 @@ function PromptCard({
   const [draftVideo, setDraftVideo] = useState("");
   const [draftDurationSec, setDraftDurationSec] = useState(5);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
-
-  // Platform dropdown: pending state, save on blur, ESC discards
-  const [showPlatformDropdown, setShowPlatformDropdown] = useState(false);
-  const [pendingPlatforms, setPendingPlatforms] = useState<string[]>([]);
-  // 保存后立刻更新显示，避免异步刷新前闪烁回旧值
-  const [savedPlatforms, setSavedPlatforms] = useState<string[] | null>(null);
-  const dropdownRef = useRef<HTMLDivElement | null>(null);
+  const [isSavingMeta, setIsSavingMeta] = useState(false);
 
   // Available platforms from campaign's platformType
   const campaignPlatformType = campaign.platformType as "video" | "imageText" | null;
@@ -250,32 +246,42 @@ function PromptCard({
     ? PLATFORM_GROUPS[campaignPlatformType].platforms
     : [];
 
-  // When dropdown opens, initialize pendingPlatforms from prompt.platforms (or all available)
+  const committedPlatforms =
+    (prompt.platforms || []).length > 0 ? [...(prompt.platforms || [])] : [...availablePlatforms];
+
+  // Schedule / platforms draft (save/restore, not immediate API)
+  const [draftScheduledAt, setDraftScheduledAt] = useState<string | null>(prompt.scheduledAt ?? null);
+  const [draftPlatforms, setDraftPlatforms] = useState<string[]>(committedPlatforms);
+
+  useEffect(() => {
+    setDraftScheduledAt(prompt.scheduledAt ?? null);
+    const next =
+      (prompt.platforms || []).length > 0 ? [...(prompt.platforms || [])] : [...availablePlatforms];
+    setDraftPlatforms(next);
+  }, [prompt.id, prompt.scheduledAt, prompt.platforms, availablePlatforms.join("|")]);
+
+  const promptMetaDirty =
+    (draftScheduledAt || null) !== (prompt.scheduledAt || null) ||
+    !platformsEqual(draftPlatforms, committedPlatforms);
+
+  // Platform dropdown: pending state mirrors draft; ESC discards dropdown edits
+  const [showPlatformDropdown, setShowPlatformDropdown] = useState(false);
+  const [pendingPlatforms, setPendingPlatforms] = useState<string[]>([]);
+  const dropdownRef = useRef<HTMLDivElement | null>(null);
+
   const handlePlatformDropdownOpen = () => {
-    const current = prompt.platforms || [];
-    // Default: if prompt has no platforms set, use all available
-    const init = current.length > 0 ? [...current] : [...availablePlatforms];
-    setPendingPlatforms(init);
-    setSavedPlatforms(null);
+    setPendingPlatforms([...draftPlatforms]);
     setShowPlatformDropdown(true);
   };
 
-  const handlePlatformDropdownClose = (save: boolean) => {
-    if (save) {
-      const current = prompt.platforms || [];
-      const changed =
-        pendingPlatforms.length !== current.length ||
-        pendingPlatforms.some((p, i) => p !== current[i]);
-      if (changed) {
-        // 立刻更新显示，不等 API 返回
-        setSavedPlatforms([...pendingPlatforms]);
-        onUpdate(prompt.id, { platforms: pendingPlatforms });
-      }
+  const handlePlatformDropdownClose = (apply: boolean) => {
+    if (apply) {
+      setDraftPlatforms([...pendingPlatforms]);
     }
     setShowPlatformDropdown(false);
   };
 
-  // Close on outside click (save), ESC (discard)
+  // Close on outside click (apply), ESC (discard)
   useEffect(() => {
     if (!showPlatformDropdown) return;
     const handleClickOutside = (e: MouseEvent) => {
@@ -302,8 +308,27 @@ function PromptCard({
     );
   };
 
-  const handleTimeChange = (newTime: string) => {
-    onUpdate(prompt.id, { scheduledAt: newTime });
+  const handleSaveMeta = async () => {
+    if (isSavingMeta || isOperating || !promptMetaDirty) return;
+    setIsSavingMeta(true);
+    try {
+      await Promise.resolve(
+        onUpdate(prompt.id, {
+          scheduledAt: draftScheduledAt,
+          platforms: draftPlatforms,
+        }),
+      );
+    } catch {
+      // toast 已在父级处理
+    } finally {
+      setIsSavingMeta(false);
+    }
+  };
+
+  const handleRevertMeta = () => {
+    setDraftScheduledAt(prompt.scheduledAt ?? null);
+    setDraftPlatforms([...committedPlatforms]);
+    setShowPlatformDropdown(false);
   };
 
   const startEdit = (e: React.MouseEvent) => {
@@ -350,13 +375,8 @@ function PromptCard({
     }
   };
 
-  const displayPlatforms = showPlatformDropdown
-    ? pendingPlatforms
-    : (savedPlatforms ?? prompt.platforms ?? []);
+  const displayPlatforms = showPlatformDropdown ? pendingPlatforms : draftPlatforms;
   const selectedPlatformCount = displayPlatforms.length;
-
-  const linkedGroupId =
-    linkedContent?.accountGroupId ?? campaign.accountGroupId ?? "";
 
   return (
     <div className="rounded-xl border border-[#E8E0D0] bg-white p-4">
@@ -379,8 +399,8 @@ function PromptCard({
             <>
               <span className="text-xs text-slate-400">发布于</span>
               <DateTimePicker
-                value={prompt.scheduledAt ?? undefined}
-                onChange={handleTimeChange}
+                value={draftScheduledAt ?? undefined}
+                onChange={(v) => setDraftScheduledAt(v || null)}
                 mode="datetime"
                 placeholder="未设置"
                 className="w-56"
@@ -424,40 +444,44 @@ function PromptCard({
                   </div>
                 )}
               </div>
-              {generated &&
-                linkedContent &&
-                linkedContent.publishStatus === "published" &&
-                accountGroups.length > 0 && (
-                <>
-                  <span className="text-xs text-slate-400">账号分组</span>
-                  <select
-                    value={linkedGroupId}
-                    onChange={(e) => {
-                      const next = e.target.value || null;
-                      void onAccountGroupChange?.(linkedContent.id, next);
-                    }}
-                    onClick={(e) => e.stopPropagation()}
-                    className="rounded-md border border-[#E8E0D0] bg-white px-2 py-0.5 text-xs text-slate-600 outline-none focus:border-[#D4AF37]"
-                  >
-                    <option value="">未选择</option>
-                    {accountGroups.map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.name}
-                      </option>
-                    ))}
-                  </select>
-                </>
-              )}
             </>
           )}
         </div>
 
         {!isGenerating && !isEditing && (
           <div className="flex items-center gap-1 shrink-0">
+            {promptMetaDirty && (
+              <>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleSaveMeta();
+                  }}
+                  disabled={isSavingMeta || isOperating}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#0B1B2B] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#10263B] disabled:opacity-40 disabled:cursor-not-allowed mr-1"
+                >
+                  {isSavingMeta ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
+                  保存
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleRevertMeta();
+                  }}
+                  disabled={isSavingMeta}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#E8E0D0] bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-[#FCFAF7] disabled:opacity-40 disabled:cursor-not-allowed mr-1"
+                >
+                  <Undo2 size={12} />
+                  恢复
+                </button>
+              </>
+            )}
             {canGenerateNow && (
               <button
                 onClick={(e) => { e.stopPropagation(); onGenerateNow(prompt.id); }}
-                disabled={isOperating || isGeneratingContent}
+                disabled={isOperating}
                 className="inline-flex items-center gap-1 rounded-lg bg-[#0B1B2B] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#10263B] disabled:opacity-40 disabled:cursor-not-allowed mr-1"
                 title="仅生成本条提示词对应的内容"
               >
@@ -481,7 +505,7 @@ function PromptCard({
             {canRegenerateContent && (
               <button
                 onClick={(e) => { e.stopPropagation(); onRegenerateContent(prompt.id); }}
-                disabled={isOperating || isGeneratingContent}
+                disabled={isOperating}
                 className="inline-flex items-center gap-1 rounded-lg bg-[#0B1B2B] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#10263B] disabled:opacity-40 disabled:cursor-not-allowed mr-1"
                 title="重新生成关联帖子（覆盖原内容）"
               >
@@ -731,11 +755,13 @@ export default function CampaignDetailPage() {
   const [originalUseBrandProfile, setOriginalUseBrandProfile] = useState(false);
 
   const active = campaign ? isCampaignActive(campaign) : false;
+  const canEditScheduleDates =
+    !campaign?.status || campaign.status === "draft" || campaign.status === "pending";
 
   // Check if schedule has unsaved changes
   const scheduleDirty =
-    editStartDate !== originalStartDate ||
-    editEndDate !== originalEndDate ||
+    (canEditScheduleDates &&
+      (editStartDate !== originalStartDate || editEndDate !== originalEndDate)) ||
     editAccountGroupId !== originalAccountGroupId;
 
   const loadData = useCallback(async () => {
@@ -872,18 +898,55 @@ export default function CampaignDetailPage() {
     }
   }, [generatedContents, active]);
 
-  // Generate content now (real API)
+  // Generate content now：乐观插入生成内容区骨架卡 → worker → 轮询替换
   const handleGenerateNowForPrompt = useCallback(async (promptId: string) => {
-    if (!campaign || isOperating || isGeneratingContent) return;
+    if (!campaign || isOperating) return;
+    const prompt = prompts.find((p) => p.id === promptId);
+    if (!prompt) return;
+
     setIsOperating(true);
     setIsGeneratingContent(true);
     setIsPollingContent(true);
+
+    const tempId = `temp-gc-${crypto.randomUUID()}`;
+    const nowIsoStr = new Date().toISOString();
+    const optimistic: GeneratedContent = {
+      id: tempId,
+      campaignId: campaign.id,
+      promptId,
+      contentType: prompt.contentType,
+      status: "generating",
+      reviewStatus: "pending",
+      title: "生成中…",
+      textContent: null,
+      imageUrl: null,
+      videoUrl: null,
+      durationSec: prompt.durationSec,
+      // 帖子发布时间/平台取自关联提示词
+      scheduledAt: prompt.scheduledAt,
+      platforms: [...(prompt.platforms || [])],
+      taskId: null,
+      error: null,
+      publishStatus: "unpublished",
+      publishedAt: null,
+      createdAt: nowIsoStr,
+      updatedAt: nowIsoStr,
+    };
+    setGeneratedContents((prev) => [optimistic, ...prev]);
+    setPrompts((prev) =>
+      prev.map((p) => (p.id === promptId ? { ...p, generated: true } : p)),
+    );
+
     try {
-      await generateNowForPrompt(campaign.id, promptId);
-      await loadGeneratedContents();
+      const created = await generateNowForPrompt(campaign.id, promptId);
+      setGeneratedContents((prev) => prev.map((g) => (g.id === tempId ? created : g)));
       await loadContentPrompts();
       toast.success("已提交本条内容生成");
     } catch (err) {
+      setGeneratedContents((prev) => prev.filter((g) => g.id !== tempId));
+      setPrompts((prev) =>
+        prev.map((p) => (p.id === promptId ? { ...p, generated: false } : p)),
+      );
       const msg = err instanceof Error ? err.message : "生成失败，请重试";
       toast.error(msg);
       setIsGeneratingContent(false);
@@ -891,20 +954,56 @@ export default function CampaignDetailPage() {
     } finally {
       setIsOperating(false);
     }
-  }, [campaign, isOperating, isGeneratingContent, loadGeneratedContents, loadContentPrompts]);
+  }, [campaign, isOperating, prompts, loadContentPrompts]);
 
   const handleRegenerateContentForPrompt = useCallback(async (promptId: string) => {
-    if (!campaign || isOperating || isGeneratingContent) return;
+    if (!campaign || isOperating) return;
+    const prompt = prompts.find((p) => p.id === promptId);
+    if (!prompt) return;
+
     setRegenerateContentPromptId(null);
     setIsOperating(true);
     setIsGeneratingContent(true);
     setIsPollingContent(true);
+
+    // 已有关联帖子：本地切到 generating，并跟随提示词最新排期/平台
+    const linked = [...generatedContents]
+      .filter((g) => g.promptId === promptId)
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+
+    if (linked) {
+      setGeneratedContents((prev) =>
+        prev.map((g) =>
+          g.id === linked.id
+            ? {
+                ...g,
+                status: "generating",
+                error: null,
+                title: "生成中…",
+                textContent: null,
+                imageUrl: null,
+                videoUrl: null,
+                scheduledAt: prompt.scheduledAt,
+                platforms: [...(prompt.platforms || [])],
+                contentType: prompt.contentType,
+              }
+            : g,
+        ),
+      );
+    }
+
     try {
-      await regenerateContentForPrompt(campaign.id, promptId);
-      await loadGeneratedContents();
+      const updated = await regenerateContentForPrompt(campaign.id, promptId);
+      setGeneratedContents((prev) => {
+        if (linked) {
+          return prev.map((g) => (g.id === linked.id ? updated : g));
+        }
+        return [updated, ...prev.filter((g) => g.id !== updated.id)];
+      });
       await loadContentPrompts();
       toast.success("已提交重新生成，将覆盖原帖子");
     } catch (err) {
+      await loadGeneratedContents();
       const msg = err instanceof Error ? err.message : "重新生成失败，请重试";
       toast.error(msg);
       setIsGeneratingContent(false);
@@ -912,7 +1011,14 @@ export default function CampaignDetailPage() {
     } finally {
       setIsOperating(false);
     }
-  }, [campaign, isOperating, isGeneratingContent, loadGeneratedContents, loadContentPrompts]);
+  }, [
+    campaign,
+    isOperating,
+    prompts,
+    generatedContents,
+    loadContentPrompts,
+    loadGeneratedContents,
+  ]);
 
   // Preview modal handlers
   const handleOpenPreview = (gc: GeneratedContent) => {
@@ -926,14 +1032,38 @@ export default function CampaignDetailPage() {
 
   const handleAddContentPrompt = async (contentType: string) => {
     if (isOperating || !campaign) return;
+    if (contentType !== "image_post" && contentType !== "video_post") return;
     setIsOperating(true);
-    setIsPolling(false);
     setShowAddPromptDropdown(false);
+
+    // 乐观插入 generating 骨架卡，等 worker 完成后轮询替换为正文
+    const tempId = `temp-${crypto.randomUUID()}`;
+    const optimistic: ContentPrompt = {
+      id: tempId,
+      campaignId: campaign.id,
+      contentType,
+      status: "generating",
+      textPrompt: null,
+      imagePrompt: null,
+      videoPrompt: null,
+      durationSec: contentType === "video_post" ? 5 : null,
+      scheduledAt: null,
+      platforms: campaign.platforms?.length ? [...campaign.platforms] : [],
+      taskId: null,
+      error: null,
+      generated: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    setPrompts((prev) => [optimistic, ...prev]);
+    setIsPolling(true);
+
     try {
-      await createContentPrompt(campaign.id, contentType);
-      await loadContentPrompts();
+      const created = await createContentPrompt(campaign.id, contentType);
+      setPrompts((prev) => prev.map((p) => (p.id === tempId ? created : p)));
       toast.success("已提交生成");
     } catch {
+      setPrompts((prev) => prev.filter((p) => p.id !== tempId));
       toast.error("添加提示词失败");
     } finally {
       setIsOperating(false);
@@ -943,7 +1073,7 @@ export default function CampaignDetailPage() {
   const handleUpdatePrompt = async (
     promptId: string,
     updates: {
-      scheduledAt?: string;
+      scheduledAt?: string | null;
       platforms?: string[];
       textPrompt?: string;
       imagePrompt?: string;
@@ -954,6 +1084,25 @@ export default function CampaignDetailPage() {
     if (!campaign) return;
     try {
       await updateContentPrompt(campaign.id, promptId, updates);
+      // 排期/平台变更时同步关联帖子
+      if (updates.scheduledAt !== undefined || updates.platforms !== undefined) {
+        const linked = [...generatedContents]
+          .filter((g) => g.promptId === promptId)
+          .sort((a, b) => {
+            const da = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+            const db = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+            return db - da;
+          })[0];
+        if (linked) {
+          if (updates.platforms !== undefined) {
+            await updateGeneratedContentPlatforms(linked.id, updates.platforms);
+          }
+          if (updates.scheduledAt) {
+            await updateGeneratedContentScheduledAt(linked.id, updates.scheduledAt);
+          }
+          await loadGeneratedContents();
+        }
+      }
       await loadContentPrompts();
       if (
         updates.textPrompt !== undefined ||
@@ -962,6 +1111,8 @@ export default function CampaignDetailPage() {
         updates.durationSec !== undefined
       ) {
         toast.success("提示词已保存");
+      } else if (updates.scheduledAt !== undefined || updates.platforms !== undefined) {
+        toast.success("排期已保存");
       }
     } catch {
       toast.error("更新失败");
@@ -973,13 +1124,22 @@ export default function CampaignDetailPage() {
     if (isOperating || !campaign) return;
     setRegeneratePromptId(null);
     setIsOperating(true);
-    setIsPolling(false);
+    // 本地先切到骨架态，再入队
+    setPrompts((prev) =>
+      prev.map((p) =>
+        p.id === promptId
+          ? { ...p, status: "generating", textPrompt: null, imagePrompt: null, videoPrompt: null, error: null }
+          : p,
+      ),
+    );
+    setIsPolling(true);
     try {
       await regenerateContentPrompt(campaign.id, promptId);
       await loadContentPrompts();
       toast.success("已提交重新生成");
     } catch {
       toast.error("重新生成失败");
+      await loadContentPrompts();
     } finally {
       setIsOperating(false);
     }
@@ -988,13 +1148,21 @@ export default function CampaignDetailPage() {
   const handleRetryPrompt = async (promptId: string) => {
     if (isOperating || !campaign) return;
     setIsOperating(true);
-    setIsPolling(false);
+    setPrompts((prev) =>
+      prev.map((p) =>
+        p.id === promptId
+          ? { ...p, status: "generating", textPrompt: null, imagePrompt: null, videoPrompt: null, error: null }
+          : p,
+      ),
+    );
+    setIsPolling(true);
     try {
       await retryContentPrompt(campaign.id, promptId);
       await loadContentPrompts();
       toast.success("已提交重试");
     } catch {
       toast.error("重试失败");
+      await loadContentPrompts();
     } finally {
       setIsOperating(false);
     }
@@ -1113,7 +1281,7 @@ export default function CampaignDetailPage() {
   const handleDeleteCampaign = async () => {
     if (!campaign) return;
     try {
-      await updateCampaign(campaign.id, { status: "archived" });
+      await deleteCampaign(campaign.id);
       toast.success("活动已删除");
       navigate("/customer/social/campaigns");
     } catch {
@@ -1126,25 +1294,34 @@ export default function CampaignDetailPage() {
   // ─── Schedule save/revert ───
   const handleSaveSchedule = async () => {
     if (!campaign) return;
-    const startErr = getStartDateFieldError(editStartDate, editEndDate);
-    const endErr = getEndDateFieldError(editStartDate, editEndDate);
-    const errors = {
-      ...(startErr ? { startDate: startErr } : {}),
-      ...(endErr ? { endDate: endErr } : {}),
-    };
-    setScheduleErrors(errors);
-    if (Object.keys(errors).length > 0) return;
+    if (canEditScheduleDates) {
+      const startErr = getStartDateFieldError(editStartDate, editEndDate);
+      const endErr = getEndDateFieldError(editStartDate, editEndDate);
+      const errors = {
+        ...(startErr ? { startDate: startErr } : {}),
+        ...(endErr ? { endDate: endErr } : {}),
+      };
+      setScheduleErrors(errors);
+      if (Object.keys(errors).length > 0) return;
+    }
     try {
-      const sd = editStartDate ? new Date(editStartDate + "T00:00:00+08:00") : null;
-      const ed = editEndDate ? new Date(editEndDate + "T00:00:00+08:00") : null;
-      const updated = await updateCampaign(campaign.id, {
-        startDate: sd,
-        endDate: ed,
+      const payload: {
+        startDate?: Date | null;
+        endDate?: Date | null;
+        accountGroupId: string | null;
+      } = {
         accountGroupId: editAccountGroupId.trim() || null,
-      });
+      };
+      if (canEditScheduleDates) {
+        payload.startDate = editStartDate ? new Date(editStartDate + "T00:00:00+08:00") : null;
+        payload.endDate = editEndDate ? new Date(editEndDate + "T00:00:00+08:00") : null;
+      }
+      const updated = await updateCampaign(campaign.id, payload);
       setCampaign(updated);
-      setOriginalStartDate(editStartDate);
-      setOriginalEndDate(editEndDate);
+      if (canEditScheduleDates) {
+        setOriginalStartDate(editStartDate);
+        setOriginalEndDate(editEndDate);
+      }
       const savedAg = updated.accountGroupId || "";
       setEditAccountGroupId(savedAg);
       setOriginalAccountGroupId(savedAg);
@@ -1161,16 +1338,6 @@ export default function CampaignDetailPage() {
     editEndDateRef.current = originalEndDate;
     setEditAccountGroupId(originalAccountGroupId);
     setScheduleErrors({});
-  };
-
-  const handleGeneratedContentAccountGroup = async (gcId: string, accountGroupId: string | null) => {
-    try {
-      const updated = await updateGeneratedContentAccountGroup(gcId, accountGroupId);
-      setGeneratedContents((prev) => prev.map((gc) => (gc.id === updated.id ? updated : gc)));
-      toast.success("账号分组已更新");
-    } catch {
-      toast.error("更新账号分组失败");
-    }
   };
 
   // ─── Brand kit toggle (immediate save) ───
@@ -1737,6 +1904,7 @@ export default function CampaignDetailPage() {
                       placeholder="选择开始日期"
                       className="w-44"
                       invalid={Boolean(scheduleErrors.startDate)}
+                      disabled={!canEditScheduleDates}
                     />
                   </div>
                   {scheduleErrors.startDate ? (
@@ -1771,6 +1939,7 @@ export default function CampaignDetailPage() {
                       placeholder="选择结束日期"
                       className="w-44"
                       invalid={Boolean(scheduleErrors.endDate)}
+                      disabled={!canEditScheduleDates}
                     />
                   </div>
                   {scheduleErrors.endDate ? (
@@ -1778,7 +1947,11 @@ export default function CampaignDetailPage() {
                   ) : null}
                 </div>
               </div>
-              <p className="text-xs text-slate-400">起止跨度最多两周</p>
+              <p className="text-xs text-slate-400">
+                {canEditScheduleDates
+                  ? "起止跨度最多两周"
+                  : "即将开始、进行中、已结束的活动不可修改排期"}
+              </p>
             </div>
           </div>
 
@@ -1996,10 +2169,17 @@ export default function CampaignDetailPage() {
                     <>
                       <div className="fixed inset-0 z-30" onClick={() => setShowAddPromptDropdown(false)} />
                       <div className="absolute right-0 top-full mt-1 z-40 w-48 rounded-xl border border-[#E8E0D0] bg-white py-1.5 shadow-lg">
-                        {campaign?.contentVolume
-                          ?.map((v) => v.type)
-                          .filter((type) => CONTENT_TYPE_LABELS[type])
-                          .map((type) => {
+                        {(
+                          (() => {
+                            const fromVolume = (campaign?.contentVolume || [])
+                              .map((v) => v.type)
+                              .filter((type) => CONTENT_TYPE_LABELS[type]);
+                            if (fromVolume.length) return [...new Set(fromVolume)];
+                            if (campaign?.platformType === "video") return ["video_post"];
+                            if (campaign?.platformType === "imageText") return ["image_post"];
+                            return ["image_post", "video_post"];
+                          })()
+                        ).map((type) => {
                             const Icon = type === 'video_post' ? Video : Image;
                             return (
                               <button
@@ -2025,13 +2205,6 @@ export default function CampaignDetailPage() {
 
             <div className="space-y-4">
               {prompts.map((prompt) => {
-                const linkedContent = [...generatedContents]
-                  .filter((g) => g.promptId === prompt.id)
-                  .sort((a, b) => {
-                    const da = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-                    const db = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-                    return db - da;
-                  })[0] ?? null;
                 return (
                 <PromptCard
                   key={prompt.id}
@@ -2054,9 +2227,6 @@ export default function CampaignDetailPage() {
                       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
                     }
                   }}
-                  linkedContent={linkedContent}
-                  accountGroups={accountGroups}
-                  onAccountGroupChange={handleGeneratedContentAccountGroup}
                 />
               );
               })}

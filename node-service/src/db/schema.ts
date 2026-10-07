@@ -556,7 +556,7 @@ export const socialAccountGroup = sqliteTable('SocialAccountGroup', {
   updatedAt: text('updatedAt').notNull(),
 });
 
-/** 浏览器集成：分组下各平台与 Donut profile 绑定 */
+/** 浏览器集成：分组下各平台与 FPB profile 绑定 */
 export const socialBrowserBinding = sqliteTable(
   'SocialBrowserBinding',
   {

@@ -28,7 +28,7 @@ export const COVER_IMAGES = [
   "https://images.unsplash.com/photo-1519389950473-47ba0277781c?w=1400&h=500&fit=crop",
   "https://images.unsplash.com/photo-1517245386807-bb43f82c33c4?w=1400&h=500&fit=crop",
   "https://images.unsplash.com/photo-1515187029135-18ee286d815b?w=1400&h=500&fit=crop",
-  "https://images.unsplash.com/photo-1523281472-a31a1db95ba1?w=1400&h=500&fit=crop",
+  "https://images.unsplash.com/photo-1556761175-b413da4baf72?w=1400&h=500&fit=crop",
   "https://images.unsplash.com/photo-1543269865-cbf427effbad?w=1400&h=500&fit=crop",
   "https://images.unsplash.com/photo-1556761175-5973dc0f32e7?w=1400&h=500&fit=crop",
   "https://images.unsplash.com/photo-1573164713714-d95e436ab8d6?w=1400&h=500&fit=crop",

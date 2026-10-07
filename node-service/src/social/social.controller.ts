@@ -11,7 +11,10 @@ import {
   Query,
   Res,
   StreamableFile,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { badRequest } from '../common/errors.js';
 import { SocialBrowserService } from './social-browser.service.js';
@@ -165,8 +168,19 @@ export class SocialController {
   }
 
   @Post('/assets/upload')
-  assetsUpload() {
-    return { success: false, message: '素材上传请使用桌面端文件路径导入' };
+  @UseInterceptors(FileInterceptor('file'))
+  assetsUpload(
+    @UploadedFile()
+    file: { originalname?: string; mimetype?: string; size?: number; buffer?: Buffer },
+    @Body() body: { title?: string },
+  ) {
+    if (!file?.buffer?.length) badRequest('未收到上传文件');
+    return this.service.uploadSocialAsset({
+      fileName: file.originalname || 'upload.bin',
+      contentType: file.mimetype,
+      fileBytes: file.buffer,
+      title: body?.title ?? null,
+    });
   }
 
   @Get('/media-proxy')
@@ -235,8 +249,16 @@ export class SocialController {
   }
 
   @Get('/campaigns')
-  campaigns() {
-    return this.service.listCampaigns();
+  campaigns(
+    @Query('status') status?: string,
+    @Query('offset') offset?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.service.listCampaigns({
+      status,
+      offset: offset != null && offset !== '' ? Number(offset) : undefined,
+      limit: limit != null && limit !== '' ? Number(limit) : undefined,
+    });
   }
 
   @Get('/campaigns/:campaign_id')
@@ -261,12 +283,16 @@ export class SocialController {
 
   @Post('/webpage/fetch')
   webpageFetch(@Body() body: { url?: string }) {
-    return { success: false, message: '网页抓取请走知识库 web-import', url: body.url };
+    return this.service.fetchWebpage(String(body?.url || ''));
   }
 
   @Post('/file/parse')
-  fileParse() {
-    return { success: false, message: '文件解析请走 /api/kb' };
+  @UseInterceptors(FileInterceptor('file'))
+  fileParse(
+    @UploadedFile()
+    file: { originalname?: string; mimetype?: string; size?: number; buffer?: Buffer },
+  ) {
+    return this.service.parseUploadedFile(file || {});
   }
 
   @Get('/campaigns/:campaign_id/content-prompts')
@@ -281,12 +307,12 @@ export class SocialController {
 
   @Post('/campaigns/:campaign_id/content-prompts/:prompt_id/regenerate')
   regeneratePrompt(@Param('campaign_id') campaignId: string, @Param('prompt_id') promptId: string) {
-    return this.service.createPrompt(campaignId, { regenerateOf: promptId });
+    return this.service.regeneratePrompt(campaignId, promptId);
   }
 
   @Post('/campaigns/:campaign_id/content-prompts/:prompt_id/retry')
   retryPrompt(@Param('campaign_id') campaignId: string, @Param('prompt_id') promptId: string) {
-    return this.service.patchPrompt(campaignId, promptId, { status: 'generating' });
+    return this.service.retryPrompt(campaignId, promptId);
   }
 
   @Patch('/campaigns/:campaign_id/content-prompts/:prompt_id')
@@ -326,13 +352,16 @@ export class SocialController {
     @Param('campaign_id') campaignId: string,
     @Param('prompt_id') promptId: string,
   ) {
-    return this.service.generateNow(campaignId, promptId);
+    return this.service.regenerateContentForPrompt(campaignId, promptId);
   }
 
   @Post('/generated-contents/:gc_id/retry')
   retryGenerated(@Param('gc_id') id: string) {
     const g = this.service.getGenerated(id);
-    return this.service.generateNow(g.campaignId, g.promptId || undefined);
+    if (g.promptId) {
+      return this.service.regenerateContentForPrompt(g.campaignId, g.promptId);
+    }
+    return this.service.generateNow(g.campaignId);
   }
 
   @Patch('/generated-contents/:gc_id/review')
@@ -365,7 +394,7 @@ export class SocialController {
     return this.service.publishGenerated(id);
   }
 
-  // ── Browser integration (Donut + opencli) ───────────────────
+  // ── Browser integration (FPB / YunLogin + opencli) ───────────
 
   @Get('/browser/status')
   browserStatus() {
@@ -384,12 +413,12 @@ export class SocialController {
 
   @Get('/browser/config')
   browserConfigGet() {
-    return this.browser.getDonutConfigPublic();
+    return this.browser.getFpbConfigPublic();
   }
 
   @Put('/browser/config')
   browserConfigPut(@Body() body: { apiToken?: string; binPath?: string }) {
-    return this.browser.saveDonutConfig(body || {});
+    return this.browser.saveFpbConfig(body || {});
   }
 
   @Get('/account-groups')
@@ -451,24 +480,32 @@ export class SocialController {
     return this.browser.whoami(groupId, platform);
   }
 
+  @Post('/account-groups/:group_id/bindings/:platform/cancel-auth')
+  cancelBindingAuth(@Param('group_id') groupId: string, @Param('platform') platform: string) {
+    return this.browser.cancelOpencliAuth(groupId, platform);
+  }
+
   @Post('/generated-contents/:gc_id/publish-results')
   publishResults(@Param('gc_id') id: string, @Body() body: Record<string, unknown>) {
     return { id, results: body };
   }
 
   @Get('/campaigns/:campaign_id/resources')
-  campaignResources(@Param('campaign_id') _campaignId: string) {
-    return [];
+  campaignResources(@Param('campaign_id') campaignId: string) {
+    return this.service.listCampaignResources(campaignId);
   }
 
   @Delete('/campaigns/:campaign_id/resources/:resource_id')
-  deleteResource(@Param('campaign_id') _campaignId: string, @Param('resource_id') resourceId: string) {
-    return { deleted: true, resourceId };
+  deleteResource(
+    @Param('campaign_id') campaignId: string,
+    @Param('resource_id') resourceId: string,
+  ) {
+    return this.service.deleteCampaignResource(campaignId, resourceId);
   }
 
   @Post('/campaigns/:campaign_id/resources')
   addResource(@Param('campaign_id') campaignId: string, @Body() body: Record<string, unknown>) {
-    return { campaignId, body, added: false, message: '资源关联尚未实现' };
+    return this.service.addCampaignResource(campaignId, body || {});
   }
 
   @Get('/resources/:resource_id/file')
@@ -489,17 +526,17 @@ export class SocialController {
 
   @Post('/campaigns/ai-generate-name')
   aiName(@Body() body: Record<string, unknown>) {
-    return { name: body.seed ? `${body.seed}-活动` : '新活动' };
+    return this.service.aiGenerateCampaignName(body || {});
   }
 
   @Post('/campaigns/ai-generate-theme')
-  aiTheme() {
-    return { theme: '品牌增长主题' };
+  aiTheme(@Body() body: Record<string, unknown>) {
+    return this.service.aiGenerateCampaignTheme(body || {});
   }
 
   @Post('/campaigns/ai-generate-audience')
-  aiAudience() {
-    return { audience: 'B2B 决策者' };
+  aiAudience(@Body() body: Record<string, unknown>) {
+    return this.service.aiGenerateCampaignAudience(body || {});
   }
 
   @Get('/strategies')

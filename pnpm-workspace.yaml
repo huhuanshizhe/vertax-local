@@ -10,6 +10,10 @@ allowBuilds:
   msgpackr-extract: true
   '@woosau/opencli': true
 
+minimumReleaseAgeExclude:
+  - '@woosau/fingerprint-browser-control'
+  - '@woosau/opencli'
+
 onlyBuiltDependencies:
   - esbuild
   - msw

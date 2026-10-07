@@ -602,7 +602,7 @@ export function updateContentPrompt(
   campaignId: string,
   promptId: string,
   updates: {
-    scheduledAt?: string;
+    scheduledAt?: string | null;
     platforms?: string[];
     textPrompt?: string;
     imagePrompt?: string;

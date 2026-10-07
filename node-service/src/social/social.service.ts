@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { and, asc, desc, eq, gte, isNull, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lte } from 'drizzle-orm';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   createReadStream,
@@ -24,6 +24,7 @@ import { generateImage, generateVideo, videoPromptDurationSec } from '../common/
 import { requireOwnerUserId } from '../common/owner.js';
 import { getUploadRootDir, getWorkspaceDir } from '../common/paths.js';
 import { getDb, schema } from '../db/index.js';
+import { RemoteParserClient } from '../kb/remote-parser.client.js';
 import { JobsService } from '../queue/jobs.service.js';
 import { JOB_NAMES } from '../queue/queue.constants.js';
 import {
@@ -36,8 +37,78 @@ import {
   getBrandProfile,
   pickContentAngle,
 } from './prompt-gen.js';
+import {
+  generateCampaignAudience,
+  generateCampaignName,
+  generateCampaignTheme,
+} from './campaign-ai.js';
+import {
+  CAMPAIGN_DATE_LOCKED_STATUSES,
+  CAMPAIGN_REFRESH_STATUSES,
+  computeCampaignStatus,
+} from './campaign-status.js';
+import { randomCoverImage } from './cover-images.js';
 
 const AUTHOR = 'local';
+const SUMMARY_MAX_CHARS = 500;
+
+function resolveAuthorId(): string {
+  try {
+    return requireOwnerUserId();
+  } catch {
+    return AUTHOR;
+  }
+}
+
+function summarizeText(text: string): string {
+  const cleaned = String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  if (cleaned.length <= SUMMARY_MAX_CHARS) return cleaned;
+  return `${cleaned.slice(0, SUMMARY_MAX_CHARS).trim()}…`;
+}
+
+function normalizeHttpUrl(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) badRequest('url 不能为空');
+  if (trimmed.length > 2048) badRequest('url 过长');
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const u = new URL(withScheme);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') badRequest('url 无效');
+    return u.toString();
+  } catch {
+    badRequest('url 无效');
+  }
+}
+
+/** Python `_random_daytime_seconds`：在跨度内加权分布，偏向白天。 */
+function randomDaytimeSeconds(timeRangeSec: number, index: number, total: number): number {
+  let seed = (index * 31 + total) >>> 0;
+  const next = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+  const base = (timeRangeSec / Math.max(total, 1)) * index;
+  const offset = (next() * 2 - 1) * 12 * 3600;
+  return Math.max(0, Math.min(base + offset, timeRangeSec));
+}
+
+function normalizeContentVolume(
+  raw: unknown,
+): Array<{ type: string; count: number }> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<{ type: string; count: number }> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const type = String((item as { type?: unknown }).type || '').trim();
+    const count = Math.trunc(Number((item as { count?: unknown }).count) || 0);
+    if (!type || count <= 0) continue;
+    out.push({ type, count });
+  }
+  return out;
+}
 
 /** Parse assorted stored datetime strings into epoch ms; invalid → null. */
 function toEpochMs(raw: unknown): number | null {
@@ -183,7 +254,10 @@ function resolveLocalSourceFile(pathInput: string): string {
 export class SocialService {
   private readonly logger = new Logger(SocialService.name);
 
-  constructor(@Inject(JobsService) private readonly jobs: JobsService) {}
+  constructor(
+    @Inject(JobsService) private readonly jobs: JobsService,
+    @Inject(RemoteParserClient) private readonly parser: RemoteParserClient,
+  ) {}
 
   listAccounts() {
     return getDb().select().from(schema.socialAccount).orderBy(desc(schema.socialAccount.updatedAt)).all();
@@ -221,21 +295,60 @@ export class SocialService {
   }
 
   private mapCampaign(c: typeof schema.socialCampaign.$inferSelect) {
+    const metadata = parseJson(c.metadata, {} as Record<string, unknown>);
+    const contentVolume = normalizeContentVolume(
+      (metadata as { contentVolume?: unknown }).contentVolume,
+    );
     return {
       ...c,
-      platforms: parseJson(c.platforms, {}),
-      metadata: parseJson(c.metadata, {}),
+      platforms: normalizePlatforms(c.platforms),
+      metadata,
+      // 前端 SocialCampaign.contentVolume；落在 metadata 里
+      contentVolume: contentVolume.length ? contentVolume : undefined,
     };
   }
 
-  listCampaigns() {
-    const rows = getDb()
+  listCampaigns(opts?: { status?: string; offset?: number; limit?: number }) {
+    const status = String(opts?.status || '').trim();
+    const offset = Math.max(0, Math.trunc(Number(opts?.offset ?? 0) || 0));
+    const limitRaw = opts?.limit != null ? Math.trunc(Number(opts.limit) || 0) : 0;
+    const limit = limitRaw > 0 ? Math.min(limitRaw, 200) : undefined;
+
+    const conditions = [isNull(schema.socialCampaign.deletedAt)];
+    if (status && status !== 'recent' && status !== 'all') {
+      conditions.push(eq(schema.socialCampaign.status, status));
+    }
+
+    // 最近创建按创建时间；其余按更新时间
+    const orderCol =
+      status === 'recent' ? schema.socialCampaign.createdAt : schema.socialCampaign.updatedAt;
+
+    const q = getDb()
       .select()
       .from(schema.socialCampaign)
-      .where(isNull(schema.socialCampaign.deletedAt))
-      .orderBy(desc(schema.socialCampaign.updatedAt))
-      .all();
+      .where(and(...conditions))
+      .orderBy(desc(orderCol));
+
+    const rows =
+      limit != null
+        ? q.limit(limit).offset(offset).all()
+        : offset > 0
+          ? q.offset(offset).all()
+          : q.all();
+
     return rows.map((c) => this.mapCampaign(c));
+  }
+
+  aiGenerateCampaignName(body: Record<string, unknown>) {
+    return generateCampaignName(body);
+  }
+
+  aiGenerateCampaignTheme(body: Record<string, unknown>) {
+    return generateCampaignTheme(body);
+  }
+
+  aiGenerateCampaignAudience(body: Record<string, unknown>) {
+    return generateCampaignAudience(body);
   }
 
   getCampaign(id: string) {
@@ -249,6 +362,21 @@ export class SocialService {
     if (!name) badRequest('活动名称不能为空');
     const id = randomUUID();
     const now = nowIso();
+    const startDate = (body.startDate as string) || null;
+    const endDate = (body.endDate as string) || null;
+    const status = computeCampaignStatus(startDate, endDate);
+    const platforms = body.platforms ?? [];
+
+    // 初始内容量写入 metadata（Python create_campaign_payload）
+    const metadata: Record<string, unknown> =
+      body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)
+        ? { ...(body.metadata as Record<string, unknown>) }
+        : {};
+    const contentVolume = normalizeContentVolume(body.contentVolume);
+    if (contentVolume.length) {
+      metadata.contentVolume = contentVolume;
+    }
+
     getDb()
       .insert(schema.socialCampaign)
       .values({
@@ -256,51 +384,187 @@ export class SocialService {
         authorId: AUTHOR,
         name,
         description: (body.description as string) || null,
-        status: String(body.status || 'draft'),
+        status,
         goal: (body.goal as string) || null,
-        platforms: toJson(body.platforms ?? {}),
+        platforms: toJson(platforms),
         platformType: (body.platformType as string) || null,
-        startDate: (body.startDate as string) || null,
-        endDate: (body.endDate as string) || null,
-        metadata: toJson(body.metadata ?? {}),
+        startDate,
+        endDate,
+        metadata: toJson(metadata),
         strategyId: (body.strategyId as string) || null,
         useSourceFiles: Boolean(body.useSourceFiles),
         useMediaFiles: Boolean(body.useMediaFiles),
         useBrandProfile: Boolean(body.useBrandProfile),
-        coverImage: (body.coverImage as string) || null,
+        // Python `_random_cover_image()`：未传则随机预置头图
+        coverImage: String(body.coverImage || '').trim() || randomCoverImage(),
         accountGroupId: (body.accountGroupId as string) || (body.account_group_id as string) || null,
         createdAt: now,
         updatedAt: now,
       })
       .run();
+
+    // 创建时附带的网页/文件素材
+    const resources = Array.isArray(body.resources) ? body.resources : [];
+    for (const res of resources) {
+      if (!res || typeof res !== 'object') continue;
+      try {
+        this.addCampaignResource(id, res as Record<string, unknown>);
+      } catch (err) {
+        this.logger.warn(
+          `createCampaign resource skipped: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    // Python `_create_content_prompts` → Celery；此处 → BullMQ SOCIAL_PROMPT
+    if (contentVolume.length) {
+      this.enqueueInitialContentPrompts(id, platforms, contentVolume, startDate, endDate);
+    }
+
     return this.getCampaign(id);
+  }
+
+  /**
+   * 按初始内容量批量建 ContentPrompt（status=generating）并入队 SOCIAL_PROMPT。
+   * 对齐 Python `_create_content_prompts`。
+   */
+  private enqueueInitialContentPrompts(
+    campaignId: string,
+    platforms: unknown,
+    contentVolume: Array<{ type: string; count: number }>,
+    startDate: string | null,
+    endDate: string | null,
+  ) {
+    const startMs = startDate ? Date.parse(startDate) : NaN;
+    const endMs = endDate ? Date.parse(endDate) : NaN;
+    const hasDates = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs;
+    const timeRangeSec = hasDates ? (endMs - startMs) / 1000 : 0;
+    const now = nowIso();
+    const promptIds: string[] = [];
+    let globalIndex = 0;
+
+    for (const item of contentVolume) {
+      for (let i = 0; i < item.count; i++) {
+        const promptId = randomUUID();
+        let scheduledAt: string | null = null;
+        if (hasDates && timeRangeSec > 0) {
+          const offsetSec = randomDaytimeSeconds(timeRangeSec, globalIndex, item.count);
+          scheduledAt = new Date(startMs + offsetSec * 1000).toISOString();
+        }
+        getDb()
+          .insert(schema.contentPrompt)
+          .values({
+            id: promptId,
+            campaignId,
+            contentType: item.type,
+            status: 'generating',
+            textPrompt: null,
+            imagePrompt: null,
+            videoPrompt: null,
+            scheduledAt,
+            platforms: toJson(platforms ?? []),
+            taskId: null,
+            error: null,
+            generated: false,
+            createdAt: now,
+            updatedAt: now,
+            durationSec: item.type === 'video_post' ? videoPromptDurationSec() : null,
+          })
+          .run();
+        promptIds.push(promptId);
+        globalIndex += 1;
+      }
+    }
+
+    for (const promptId of promptIds) {
+      void this.jobs
+        .enqueue(JOB_NAMES.SOCIAL_PROMPT, { campaignId, promptId })
+        .then((job) => {
+          if (!job?.id) return;
+          getDb()
+            .update(schema.contentPrompt)
+            .set({ taskId: String(job.id), updatedAt: nowIso() })
+            .where(eq(schema.contentPrompt.id, promptId))
+            .run();
+        })
+        .catch((err) => {
+          this.logger.error(
+            `enqueue SOCIAL_PROMPT failed promptId=${promptId}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
+    }
   }
 
   patchCampaign(id: string, body: Record<string, unknown>) {
     const c = getDb().select().from(schema.socialCampaign).where(eq(schema.socialCampaign.id, id)).get();
     if (!c || c.deletedAt) notFound('活动不存在');
+
+    const nextStartDate =
+      body.startDate !== undefined ? ((body.startDate as string) || null) : c.startDate;
+    const nextEndDate = body.endDate !== undefined ? ((body.endDate as string) || null) : c.endDate;
+    const datesInPayload = body.startDate !== undefined || body.endDate !== undefined;
+    const datesChanging =
+      datesInPayload && (nextStartDate !== c.startDate || nextEndDate !== c.endDate);
+
+    if (datesChanging && CAMPAIGN_DATE_LOCKED_STATUSES.has(c.status)) {
+      badRequest('当前状态不可修改排期');
+    }
+
     const nextAccountGroupId =
       body.accountGroupId !== undefined
         ? (body.accountGroupId as string) || null
         : body.account_group_id !== undefined
           ? (body.account_group_id as string) || null
           : c.accountGroupId;
+
+    const status = datesInPayload
+      ? computeCampaignStatus(nextStartDate, nextEndDate)
+      : c.status;
+
     getDb()
       .update(schema.socialCampaign)
       .set({
         name: body.name != null ? String(body.name) : c.name,
         description: body.description != null ? String(body.description) : c.description,
-        status: body.status != null ? String(body.status) : c.status,
+        status,
         platforms: body.platforms != null ? toJson(body.platforms) : c.platforms,
         metadata: body.metadata != null ? toJson(body.metadata) : c.metadata,
-        startDate: body.startDate !== undefined ? ((body.startDate as string) || null) : c.startDate,
-        endDate: body.endDate !== undefined ? ((body.endDate as string) || null) : c.endDate,
+        startDate: nextStartDate,
+        endDate: nextEndDate,
         accountGroupId: nextAccountGroupId,
         updatedAt: nowIso(),
       })
       .where(eq(schema.socialCampaign.id, id))
       .run();
     return this.getCampaign(id);
+  }
+
+  /** Scan pending/upcoming/active campaigns and update status from dates. */
+  refreshCampaignStatuses(): { checked: number; updated: number } {
+    const rows = getDb()
+      .select()
+      .from(schema.socialCampaign)
+      .where(
+        and(
+          isNull(schema.socialCampaign.deletedAt),
+          inArray(schema.socialCampaign.status, [...CAMPAIGN_REFRESH_STATUSES]),
+        ),
+      )
+      .all();
+
+    let updated = 0;
+    const now = new Date();
+    for (const row of rows) {
+      const next = computeCampaignStatus(row.startDate, row.endDate, now);
+      if (next === row.status) continue;
+      getDb()
+        .update(schema.socialCampaign)
+        .set({ status: next, updatedAt: nowIso() })
+        .where(eq(schema.socialCampaign.id, row.id))
+        .run();
+      updated += 1;
+    }
+    return { checked: rows.length, updated };
   }
 
   deleteCampaign(id: string) {
@@ -353,7 +617,7 @@ export class SocialService {
         contentDirection: (body.contentDirection as string) || null,
         targetAudience: (body.targetAudience as string) || null,
         recommendedReason: (body.recommendedReason as string) || null,
-        coverImage: (body.coverImage as string) || null,
+        coverImage: String(body.coverImage || '').trim() || randomCoverImage(),
         isActive: body.isActive !== false,
         createdAt: now,
         updatedAt: now,
@@ -408,27 +672,112 @@ export class SocialService {
   }
 
   createPrompt(campaignId: string, body: Record<string, unknown>) {
-    this.getCampaign(campaignId);
+    // Python `create_content_prompt_payload`：建 generating 记录 + 入队
+    if (body.regenerateOf) {
+      return this.regeneratePrompt(campaignId, String(body.regenerateOf));
+    }
+
+    const campaign = this.getCampaign(campaignId);
+    const contentType = String(body.contentType || '').trim();
+    if (contentType !== 'image_post' && contentType !== 'video_post') {
+      badRequest('contentType 须为 image_post 或 video_post');
+    }
+
     const id = randomUUID();
     const now = nowIso();
+    const platforms =
+      body.platforms !== undefined
+        ? normalizePlatforms(body.platforms)
+        : normalizePlatforms(campaign.platforms);
+
+    let scheduledAt: string | null = null;
+    const startMs = campaign.startDate ? Date.parse(String(campaign.startDate)) : NaN;
+    const endMs = campaign.endDate ? Date.parse(String(campaign.endDate)) : NaN;
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+      scheduledAt = new Date(startMs + Math.random() * (endMs - startMs)).toISOString();
+    }
+
     getDb()
       .insert(schema.contentPrompt)
       .values({
         id,
         campaignId,
-        contentType: String(body.contentType || 'text'),
+        contentType,
         status: 'generating',
-        textPrompt: (body.textPrompt as string) || null,
-        imagePrompt: (body.imagePrompt as string) || null,
-        videoPrompt: (body.videoPrompt as string) || null,
-        platforms: toJson(body.platforms ?? {}),
+        textPrompt: null,
+        imagePrompt: null,
+        videoPrompt: null,
+        scheduledAt,
+        platforms: toJson(platforms),
+        taskId: null,
+        error: null,
         generated: false,
         createdAt: now,
         updatedAt: now,
+        durationSec: contentType === 'video_post' ? videoPromptDurationSec() : null,
       })
       .run();
-    void this.jobs.enqueue(JOB_NAMES.SOCIAL_PROMPT, { campaignId, promptId: id });
+
+    void this.jobs
+      .enqueue(JOB_NAMES.SOCIAL_PROMPT, { campaignId, promptId: id })
+      .then((job) => {
+        if (!job?.id) return;
+        getDb()
+          .update(schema.contentPrompt)
+          .set({ taskId: String(job.id), updatedAt: nowIso() })
+          .where(eq(schema.contentPrompt.id, id))
+          .run();
+      })
+      .catch((err) => {
+        this.logger.error(
+          `enqueue SOCIAL_PROMPT failed promptId=${id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+
     return this.getPrompt(id);
+  }
+
+  /** 重新生成提示词文案（清空旧结果，再入队）。 */
+  regeneratePrompt(campaignId: string, promptId: string) {
+    const p = this.getPrompt(promptId);
+    if (p.campaignId !== campaignId) badRequest('提示词不属于该活动');
+    const now = nowIso();
+    getDb()
+      .update(schema.contentPrompt)
+      .set({
+        status: 'generating',
+        textPrompt: null,
+        imagePrompt: null,
+        videoPrompt: null,
+        error: null,
+        taskId: null,
+        updatedAt: now,
+      })
+      .where(eq(schema.contentPrompt.id, promptId))
+      .run();
+
+    void this.jobs
+      .enqueue(JOB_NAMES.SOCIAL_PROMPT, { campaignId, promptId })
+      .then((job) => {
+        if (!job?.id) return;
+        getDb()
+          .update(schema.contentPrompt)
+          .set({ taskId: String(job.id), updatedAt: nowIso() })
+          .where(eq(schema.contentPrompt.id, promptId))
+          .run();
+      })
+      .catch((err) => {
+        this.logger.error(
+          `enqueue SOCIAL_PROMPT regenerate failed promptId=${promptId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      });
+
+    return this.getPrompt(promptId);
+  }
+
+  /** 失败重试：回到 generating 并重新入队。 */
+  retryPrompt(campaignId: string, promptId: string) {
+    return this.regeneratePrompt(campaignId, promptId);
   }
 
   getPrompt(id: string) {
@@ -440,15 +789,86 @@ export class SocialService {
   patchPrompt(campaignId: string, promptId: string, body: Record<string, unknown>) {
     const p = this.getPrompt(promptId);
     if (p.campaignId !== campaignId) badRequest('提示词不属于该活动');
+
+    const nextScheduledAt =
+      body.scheduledAt !== undefined
+        ? body.scheduledAt == null || body.scheduledAt === ''
+          ? null
+          : String(body.scheduledAt)
+        : p.scheduledAt;
+    const nextPlatforms =
+      body.platforms !== undefined ? toJson(body.platforms) : toJson(p.platforms);
+    const nextTextPrompt =
+      body.textPrompt !== undefined
+        ? body.textPrompt == null
+          ? null
+          : String(body.textPrompt)
+        : p.textPrompt;
+    const nextImagePrompt =
+      body.imagePrompt !== undefined
+        ? body.imagePrompt == null
+          ? null
+          : String(body.imagePrompt)
+        : p.imagePrompt;
+    const nextVideoPrompt =
+      body.videoPrompt !== undefined
+        ? body.videoPrompt == null
+          ? null
+          : String(body.videoPrompt)
+        : p.videoPrompt;
+    const nextDurationSec =
+      body.durationSec !== undefined
+        ? body.durationSec == null || body.durationSec === ''
+          ? null
+          : Math.trunc(Number(body.durationSec))
+        : p.durationSec;
+    const nextStatus = body.status != null ? String(body.status) : p.status;
+
     getDb()
       .update(schema.contentPrompt)
       .set({
-        textPrompt: body.textPrompt != null ? String(body.textPrompt) : p.textPrompt,
-        status: body.status != null ? String(body.status) : p.status,
+        textPrompt: nextTextPrompt,
+        imagePrompt: nextImagePrompt,
+        videoPrompt: nextVideoPrompt,
+        scheduledAt: nextScheduledAt,
+        platforms: nextPlatforms,
+        durationSec: nextDurationSec,
+        status: nextStatus,
         updatedAt: nowIso(),
       })
       .where(eq(schema.contentPrompt.id, promptId))
       .run();
+
+    // Python：已生成关联帖子时，同步发布时间/平台到最新一条 GeneratedContent
+    if (
+      p.generated &&
+      (body.scheduledAt !== undefined || body.platforms !== undefined)
+    ) {
+      const linked = getDb()
+        .select()
+        .from(schema.generatedContent)
+        .where(
+          and(
+            eq(schema.generatedContent.campaignId, campaignId),
+            eq(schema.generatedContent.promptId, promptId),
+          ),
+        )
+        .orderBy(desc(schema.generatedContent.createdAt))
+        .get();
+      if (linked) {
+        getDb()
+          .update(schema.generatedContent)
+          .set({
+            scheduledAt:
+              body.scheduledAt !== undefined ? nextScheduledAt : linked.scheduledAt,
+            platforms: body.platforms !== undefined ? nextPlatforms : linked.platforms,
+            updatedAt: nowIso(),
+          })
+          .where(eq(schema.generatedContent.id, linked.id))
+          .run();
+      }
+    }
+
     return this.getPrompt(promptId);
   }
 
@@ -476,12 +896,24 @@ export class SocialService {
     return { ...g, platforms: normalizePlatforms(g.platforms) };
   }
 
+  /**
+   * 立即生成帖子。发布时间/平台取自关联提示词（无则回退活动平台）。
+   * Python `generate_now_for_prompt_payload`。
+   */
   async generateNow(campaignId: string, promptId?: string) {
     const campaign = this.getCampaign(campaignId);
     const prompt = promptId ? this.getPrompt(promptId) : null;
     if (prompt && prompt.campaignId !== campaignId) badRequest('提示词不属于该活动');
+    if (prompt) {
+      if (prompt.status !== 'completed') badRequest('提示词尚未就绪，无法生成内容');
+      if (prompt.generated) badRequest('该提示词已生成过内容');
+    }
+
     const id = randomUUID();
     const now = nowIso();
+    const platforms = normalizePlatforms(prompt?.platforms ?? campaign.platforms ?? []);
+    const scheduledAt = prompt?.scheduledAt || null;
+
     getDb()
       .insert(schema.generatedContent)
       .values({
@@ -493,15 +925,114 @@ export class SocialService {
         reviewStatus: 'pending',
         title: '生成中…',
         textContent: '',
-        platforms: toJson(prompt?.platforms ?? campaign.platforms ?? []),
+        imageUrl: null,
+        videoUrl: null,
+        platforms: toJson(platforms),
+        taskId: null,
+        error: null,
         publishStatus: 'unpublished',
-        accountGroupId: (campaign as { accountGroupId?: string | null }).accountGroupId || null,
+        publishedAt: null,
+        accountGroupId: null,
+        scheduledAt,
         createdAt: now,
         updatedAt: now,
       })
       .run();
-    await this.jobs.enqueue(JOB_NAMES.SOCIAL_CONTENT, { campaignId, generatedContentId: id, promptId });
+
+    if (prompt) {
+      getDb()
+        .update(schema.contentPrompt)
+        .set({ generated: true, updatedAt: now })
+        .where(eq(schema.contentPrompt.id, prompt.id))
+        .run();
+    }
+
+    const job = await this.jobs.enqueue(JOB_NAMES.SOCIAL_CONTENT, {
+      campaignId,
+      generatedContentId: id,
+      promptId: promptId || null,
+    });
+    if (job?.id) {
+      getDb()
+        .update(schema.generatedContent)
+        .set({ taskId: String(job.id), updatedAt: nowIso() })
+        .where(eq(schema.generatedContent.id, id))
+        .run();
+    }
     return this.getGenerated(id);
+  }
+
+  /**
+   * 重新生成关联帖子：覆盖已有 GC，并重新从提示词拷贝 scheduledAt/platforms。
+   * Python `regenerate_content_for_prompt_payload`。
+   */
+  async regenerateContentForPrompt(campaignId: string, promptId: string) {
+    this.getCampaign(campaignId);
+    const prompt = this.getPrompt(promptId);
+    if (prompt.campaignId !== campaignId) badRequest('提示词不属于该活动');
+    if (prompt.status !== 'completed') badRequest('提示词尚未就绪，无法重新生成内容');
+    if (!prompt.generated) badRequest('尚未生成关联内容，请先立即生成');
+
+    const existing = getDb()
+      .select()
+      .from(schema.generatedContent)
+      .where(
+        and(
+          eq(schema.generatedContent.campaignId, campaignId),
+          eq(schema.generatedContent.promptId, promptId),
+        ),
+      )
+      .orderBy(desc(schema.generatedContent.createdAt))
+      .get();
+
+    if (!existing) {
+      // 标记矛盾：允许走新建路径
+      getDb()
+        .update(schema.contentPrompt)
+        .set({ generated: false, updatedAt: nowIso() })
+        .where(eq(schema.contentPrompt.id, promptId))
+        .run();
+      return this.generateNow(campaignId, promptId);
+    }
+    if (existing.status === 'generating') badRequest('该内容正在生成中，请稍后再试');
+
+    const now = nowIso();
+    const platforms = normalizePlatforms(prompt.platforms);
+    getDb()
+      .update(schema.generatedContent)
+      .set({
+        status: 'generating',
+        error: null,
+        title: '生成中…',
+        textContent: '',
+        imageUrl: null,
+        videoUrl: null,
+        reviewStatus: 'pending',
+        publishStatus: 'unpublished',
+        publishedAt: null,
+        // 重新取关联提示词配置
+        scheduledAt: prompt.scheduledAt || null,
+        platforms: toJson(platforms),
+        contentType: prompt.contentType,
+        taskId: null,
+        updatedAt: now,
+      })
+      .where(eq(schema.generatedContent.id, existing.id))
+      .run();
+
+    const job = await this.jobs.enqueue(JOB_NAMES.SOCIAL_CONTENT, {
+      campaignId,
+      generatedContentId: existing.id,
+      promptId,
+    });
+    if (job?.id) {
+      getDb()
+        .update(schema.generatedContent)
+        .set({ taskId: String(job.id), updatedAt: nowIso() })
+        .where(eq(schema.generatedContent.id, existing.id))
+        .run();
+    }
+    return this.getGenerated(existing.id);
   }
 
   private campaignLike(campaign: ReturnType<SocialService['getCampaign']>) {
@@ -752,6 +1283,7 @@ export class SocialService {
         videoUrl = asset.publicUrl;
       }
 
+      // 完成时再次对齐提示词的发布时间/平台（重新生成场景尤其重要）
       getDb()
         .update(schema.generatedContent)
         .set({
@@ -761,6 +1293,8 @@ export class SocialService {
           imageUrl,
           videoUrl,
           contentType,
+          scheduledAt: prompt.scheduledAt || null,
+          platforms: toJson(normalizePlatforms(prompt.platforms)),
           error: null,
           updatedAt: nowIso(),
         })
@@ -1182,5 +1716,275 @@ export class SocialService {
 
   openFileStream(filePath: string) {
     return createReadStream(filePath);
+  }
+
+  /** 活动详情「添加网页」：走远端 parser fetch-url。 */
+  async fetchWebpage(urlInput: string) {
+    const url = normalizeHttpUrl(urlInput);
+    const result = await this.parser.fetchUrl(url, 120_000);
+    if (!result.success) {
+      badRequest(result.error || '网页抓取失败');
+    }
+    const content = String(result.content || '').trim();
+    const title = String(result.title || '').trim() || url;
+    return {
+      url,
+      title,
+      content,
+      summary: summarizeText(content),
+      source: String(result.source || url),
+    };
+  }
+
+  /**
+   * 活动详情「上传文件」：落盘为 Social Asset 后调 parser parse-file。
+   * 失败时返回 success:false（前端 toast），不抛 HTTP 错。
+   */
+  async parseUploadedFile(file: {
+    originalname?: string;
+    mimetype?: string;
+    size?: number;
+    buffer?: Buffer;
+  }) {
+    const fileName = sanitizeUploadFileName(file?.originalname || 'upload.bin');
+    const suffix = extname(fileName).toLowerCase() || '';
+    const emptyFail = (error: string) => ({
+      success: false as const,
+      fileName,
+      suffix,
+      fileSize: Number(file?.size || 0),
+      content: '',
+      summary: '',
+      error,
+    });
+
+    if (!file?.buffer?.length) {
+      return emptyFail('未收到上传文件');
+    }
+
+    let uploaded: ReturnType<SocialService['uploadSocialAsset']>;
+    try {
+      uploaded = this.uploadSocialAsset({
+        fileName,
+        contentType: file.mimetype || guessMimeType(fileName),
+        fileBytes: file.buffer,
+        title: basename(fileName, extname(fileName)) || fileName,
+      });
+    } catch (err) {
+      return emptyFail(err instanceof Error ? err.message : '文件上传失败');
+    }
+
+    const absPath = resolveUnderUploadRoot(uploaded.storageKey);
+    const parsed = await this.parser.parseFile(absPath, 300_000);
+    if (!parsed.success) {
+      return {
+        success: false as const,
+        fileName: uploaded.fileName,
+        suffix: extname(uploaded.fileName).toLowerCase() || suffix,
+        fileSize: uploaded.fileSize,
+        content: '',
+        summary: '',
+        error: parsed.error || '文件解析失败',
+        assetId: uploaded.assetId,
+        storageKey: uploaded.storageKey,
+        publicUrl: uploaded.publicUrl,
+      };
+    }
+
+    const content = String(parsed.text || '').trim();
+    return {
+      success: true as const,
+      fileName: uploaded.fileName,
+      suffix: extname(uploaded.fileName).toLowerCase() || suffix,
+      fileSize: uploaded.fileSize,
+      content,
+      summary: summarizeText(content),
+      error: null,
+      assetId: uploaded.assetId,
+      storageKey: uploaded.storageKey,
+      publicUrl: uploaded.publicUrl,
+    };
+  }
+
+  private requireCampaign(campaignId: string) {
+    const row = getDb()
+      .select()
+      .from(schema.socialCampaign)
+      .where(and(eq(schema.socialCampaign.id, campaignId), isNull(schema.socialCampaign.deletedAt)))
+      .get();
+    if (!row) notFound('活动不存在');
+    return row;
+  }
+
+  private mapCampaignResourceItem(
+    row: typeof schema.mediaResource.$inferSelect,
+    sortOrder: number,
+  ) {
+    return {
+      id: row.id,
+      authorId: row.authorId,
+      resourceType: row.resourceType === 'url' ? ('url' as const) : ('file' as const),
+      originalName: row.originalName,
+      mimeType: row.mimeType,
+      fileSize: row.fileSize,
+      extension: row.extension,
+      storageKey: row.storageKey,
+      sourceUrl: row.sourceUrl,
+      parsedContent: row.parsedContent,
+      parsedSummary: row.parsedSummary,
+      isParsed: Boolean(row.isParsed),
+      parsedAt: row.parsedAt,
+      title: row.title,
+      description: row.description,
+      thumbnailUrl: row.thumbnailUrl,
+      metadata: parseJson(row.metadata, {} as Record<string, unknown>),
+      status: row.status,
+      sortOrder,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  }
+
+  listCampaignResources(campaignId: string) {
+    this.requireCampaign(campaignId);
+    const links = getDb()
+      .select()
+      .from(schema.campaignResource)
+      .where(eq(schema.campaignResource.campaignId, campaignId))
+      .orderBy(asc(schema.campaignResource.sortOrder))
+      .all();
+    const out: ReturnType<SocialService['mapCampaignResourceItem']>[] = [];
+    for (const link of links) {
+      const res = getDb()
+        .select()
+        .from(schema.mediaResource)
+        .where(
+          and(
+            eq(schema.mediaResource.id, link.resourceId),
+            isNull(schema.mediaResource.deletedAt),
+          ),
+        )
+        .get();
+      if (!res || res.status === 'deleted') continue;
+      out.push(this.mapCampaignResourceItem(res, link.sortOrder));
+    }
+    return out;
+  }
+
+  addCampaignResource(campaignId: string, body: Record<string, unknown>) {
+    this.requireCampaign(campaignId);
+    const type = String(body.type || '').trim();
+    if (type !== 'file' && type !== 'url') badRequest('type 须为 file 或 url');
+
+    const now = nowIso();
+    const resourceId = randomUUID();
+    const authorId = resolveAuthorId();
+    const title = body.title != null ? String(body.title).trim() || null : null;
+    const content = body.content != null ? String(body.content) : null;
+    const summary =
+      body.summary != null ? String(body.summary) : content ? summarizeText(content) : null;
+    const isParsed = Boolean(content && content.trim());
+
+    let originalName: string | null = null;
+    let mimeType: string | null = null;
+    let fileSize: number | null = null;
+    let extension: string | null = null;
+    let storageKey: string | null = null;
+    let sourceUrl: string | null = null;
+    const metadata: Record<string, unknown> = {};
+
+    if (type === 'url') {
+      sourceUrl = normalizeHttpUrl(String(body.url || body.sourceUrl || ''));
+      originalName = title || sourceUrl;
+      metadata.source = 'webpage_fetch';
+    } else {
+      originalName = String(body.fileName || body.originalName || 'file').trim() || 'file';
+      mimeType = body.mimeType != null ? String(body.mimeType) : guessMimeType(originalName);
+      fileSize =
+        body.fileSize != null && Number.isFinite(Number(body.fileSize))
+          ? Number(body.fileSize)
+          : null;
+      extension = (extname(originalName).toLowerCase().replace(/^\./, '') || null) as string | null;
+      storageKey = body.storageKey != null ? String(body.storageKey).trim() || null : null;
+      if (body.assetId) metadata.assetId = String(body.assetId);
+      metadata.source = 'file_parse';
+    }
+
+    getDb()
+      .insert(schema.mediaResource)
+      .values({
+        id: resourceId,
+        authorId,
+        resourceType: type,
+        originalName,
+        mimeType,
+        fileSize,
+        extension,
+        storageKey,
+        sourceUrl,
+        parsedContent: content,
+        parsedSummary: summary,
+        isParsed,
+        parsedAt: isParsed ? now : null,
+        title: title || originalName,
+        description: null,
+        thumbnailUrl: null,
+        metadata: toJson(metadata),
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+      })
+      .run();
+
+    const maxSort = getDb()
+      .select()
+      .from(schema.campaignResource)
+      .where(eq(schema.campaignResource.campaignId, campaignId))
+      .orderBy(desc(schema.campaignResource.sortOrder))
+      .get();
+    const sortOrder = (maxSort?.sortOrder ?? -1) + 1;
+
+    getDb()
+      .insert(schema.campaignResource)
+      .values({
+        id: randomUUID(),
+        campaignId,
+        resourceId,
+        sortOrder,
+        createdAt: now,
+      })
+      .run();
+
+    return { success: true, resourceId };
+  }
+
+  deleteCampaignResource(campaignId: string, resourceId: string) {
+    this.requireCampaign(campaignId);
+    const link = getDb()
+      .select()
+      .from(schema.campaignResource)
+      .where(
+        and(
+          eq(schema.campaignResource.campaignId, campaignId),
+          eq(schema.campaignResource.resourceId, resourceId),
+        ),
+      )
+      .get();
+    if (!link) notFound('资源不存在');
+
+    getDb()
+      .delete(schema.campaignResource)
+      .where(eq(schema.campaignResource.id, link.id))
+      .run();
+
+    const now = nowIso();
+    getDb()
+      .update(schema.mediaResource)
+      .set({ status: 'deleted', deletedAt: now, updatedAt: now })
+      .where(eq(schema.mediaResource.id, resourceId))
+      .run();
+
+    return { success: true };
   }
 }

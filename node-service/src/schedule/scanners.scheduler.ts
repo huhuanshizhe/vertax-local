@@ -5,14 +5,17 @@ import { getDb, schema } from '../db/index.js';
 import { LicenseService } from '../license/license.service.js';
 import { JobsService } from '../queue/jobs.service.js';
 import { JOB_NAMES } from '../queue/queue.constants.js';
+import { SocialService } from '../social/social.service.js';
 
 @Injectable()
 export class ScannersScheduler {
   private readonly logger = new Logger(ScannersScheduler.name);
+  private campaignStatusRefreshRunning = false;
 
   constructor(
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(LicenseService) private readonly license: LicenseService,
+    @Inject(SocialService) private readonly social: SocialService,
   ) {}
 
   private taskFlags() {
@@ -133,6 +136,31 @@ export class ScannersScheduler {
       this.license.evaluateExpiry();
     } catch (err) {
       this.logger.warn(`license check failed: ${String(err)}`);
+    }
+  }
+
+  /** Sync campaign lifecycle status from dates; skip if previous tick still running. */
+  @Cron(CronExpression.EVERY_5_MINUTES, {
+    waitForCompletion: true,
+    name: 'campaign-status-refresh',
+  })
+  async campaignStatusRefresh() {
+    if (this.campaignStatusRefreshRunning) {
+      this.logger.debug('campaign status refresh skipped (already running)');
+      return;
+    }
+    this.campaignStatusRefreshRunning = true;
+    try {
+      const result = this.social.refreshCampaignStatuses();
+      if (result.updated > 0) {
+        this.logger.log(
+          `campaign status refresh: checked=${result.checked} updated=${result.updated}`,
+        );
+      }
+    } catch (err) {
+      this.logger.warn(`campaign status refresh failed: ${String(err)}`);
+    } finally {
+      this.campaignStatusRefreshRunning = false;
     }
   }
 }

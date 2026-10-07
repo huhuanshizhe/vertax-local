@@ -30,7 +30,7 @@ import {
 import {
   getCampaigns,
   createCampaign,
-  updateCampaign,
+  deleteCampaign,
   fetchWebpageContent,
   parseUploadedFile,
   getStrategies,
@@ -58,14 +58,23 @@ import {
   DialogContent,
 } from "@/components/ui/dialog";
 
-type CampaignStatus = "draft" | "upcoming" | "active" | "ended";
+type CampaignStatus = "draft" | "pending" | "upcoming" | "active" | "ended";
 
 const STATUS_MAP: Record<CampaignStatus, { label: string; color: string }> = {
   draft: { label: "未排期", color: "bg-slate-100 text-slate-500" },
+  pending: { label: "未开始", color: "bg-amber-50 text-amber-700" },
   upcoming: { label: "即将开始", color: "bg-violet-50 text-violet-600" },
   active: { label: "进行中", color: "bg-emerald-50 text-emerald-600" },
   ended: { label: "已结束", color: "bg-slate-50 text-slate-500" },
 };
+
+type ListTab = "recent" | "all" | "pending" | "upcoming" | "active" | "draft" | "ended";
+
+function listTabToStatus(tab: ListTab): string | undefined {
+  if (tab === "recent") return "recent";
+  if (tab === "all") return undefined;
+  return tab;
+}
 
 // Platform groups: video vs image/text
 const PLATFORM_GROUPS = {
@@ -85,6 +94,25 @@ function formatDateRange(start: string | null, end: string | null) {
   const e = end ? new Date(end).toLocaleDateString("zh-CN", { timeZone: tz, month: "short", day: "numeric" }) : "";
   if (s && e) return `${s} – ${e}`;
   return s || e || "未设置";
+}
+
+/** 创建时间：YYYY-MM-DD HH:mm:ss（APP 时区） */
+function formatCreatedAtDateTime(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: getAppTimeZone(),
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || "00";
+  return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}:${get("second")}`;
 }
 
 // Get next Monday in APP_TIMEZONE
@@ -209,10 +237,12 @@ export default function SocialCampaignsPage() {
   const PAGE_SIZE = 10;
   const sentinelRef = useRef<HTMLDivElement>(null);
   
-  // Use refs to store latest values for IntersectionObserver
+  // Use refs to store latest values for IntersectionObserver / 取消过期请求
   const offsetRef = useRef(offset);
   const isLoadingMoreRef = useRef(isLoadingMore);
   const hasMoreRef = useRef(hasMore);
+  /** 每次切换 tab / 重新首屏加载 +1，丢弃过期的 loadMore / 首屏结果 */
+  const listFetchGenRef = useRef(0);
   
   useEffect(() => { offsetRef.current = offset; }, [offset]);
   useEffect(() => { isLoadingMoreRef.current = isLoadingMore; }, [isLoadingMore]);
@@ -307,9 +337,13 @@ export default function SocialCampaignsPage() {
   }, []);
 
   // Tab state - sync with URL search params
-  const [listTab, setListTab] = useState<"recent" | "all" | "upcoming" | "active" | "draft" | "ended">(
-    (searchParams.get("tab") as "recent" | "all" | "upcoming" | "active" | "draft" | "ended") || "recent"
+  const [listTab, setListTab] = useState<ListTab>(
+    (searchParams.get("tab") as ListTab) || "recent"
   );
+  const listTabRef = useRef(listTab);
+  useEffect(() => {
+    listTabRef.current = listTab;
+  }, [listTab]);
 
   // Sync tab changes to URL
   useEffect(() => {
@@ -317,40 +351,65 @@ export default function SocialCampaignsPage() {
   }, [listTab, setSearchParams]);
 
   const loadInitialData = useCallback(async () => {
+    const gen = ++listFetchGenRef.current;
+    const tab = listTab;
     setIsLoading(true);
     setError(null);
     setOffset(0);
-    setHasMore(true);
+    offsetRef.current = 0;
+    setCampaigns([]);
+    setHasMore(tab !== "recent");
+    hasMoreRef.current = tab !== "recent";
+    isLoadingMoreRef.current = false;
+    setIsLoadingMore(false);
     try {
-      const status = listTab === "recent" ? "recent" : listTab === "draft" ? "draft" : listTab === "upcoming" ? "upcoming" : listTab === "active" ? "active" : listTab === "ended" ? "ended" : undefined;
-      const limit = listTab === "recent" ? 10 : PAGE_SIZE;
+      const status = listTabToStatus(tab);
+      const limit = tab === "recent" ? 20 : PAGE_SIZE;
       const data = await getCampaigns(status, 0, limit);
+      if (gen !== listFetchGenRef.current || listTabRef.current !== tab) return;
       setCampaigns(data);
-      setHasMore(listTab === "recent" ? false : data.length === PAGE_SIZE);
+      const more = tab === "recent" ? false : data.length === PAGE_SIZE;
+      setHasMore(more);
+      hasMoreRef.current = more;
     } catch (err) {
+      if (gen !== listFetchGenRef.current || listTabRef.current !== tab) return;
       setError(err instanceof Error ? err.message : "加载活动失败");
     } finally {
-      setIsLoading(false);
+      if (gen === listFetchGenRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [listTab]);
 
   const loadMoreData = useCallback(async () => {
+    const tab = listTabRef.current;
+    if (tab === "recent") return;
     if (isLoadingMoreRef.current || !hasMoreRef.current) return;
+    const gen = listFetchGenRef.current;
+    isLoadingMoreRef.current = true;
     setIsLoadingMore(true);
     try {
       const nextOffset = offsetRef.current + PAGE_SIZE;
-      const status = listTab === "draft" ? "draft" : listTab === "upcoming" ? "upcoming" : listTab === "active" ? "active" : listTab === "ended" ? "ended" : undefined;
+      const status = listTabToStatus(tab);
       const data = await getCampaigns(status, nextOffset, PAGE_SIZE);
+      if (gen !== listFetchGenRef.current || listTabRef.current !== tab) return;
       setCampaigns((prev) => [...prev, ...data]);
       setOffset(nextOffset);
-      setHasMore(data.length === PAGE_SIZE);
+      offsetRef.current = nextOffset;
+      const more = data.length === PAGE_SIZE;
+      setHasMore(more);
+      hasMoreRef.current = more;
     } catch (err) {
+      if (gen !== listFetchGenRef.current || listTabRef.current !== tab) return;
       const msg = err instanceof Error ? err.message : "加载更多失败";
       toast.error(msg);
     } finally {
-      setIsLoadingMore(false);
+      if (gen === listFetchGenRef.current) {
+        isLoadingMoreRef.current = false;
+        setIsLoadingMore(false);
+      }
     }
-  }, [listTab]);
+  }, []);
 
   useEffect(() => {
     void loadInitialData();
@@ -364,30 +423,30 @@ export default function SocialCampaignsPage() {
       .catch(() => setAccountGroups([]));
   }, [modalMode]);
 
-  // IntersectionObserver for infinite scroll
+  // IntersectionObserver：所有可分页 tab（全部/未开始/即将开始/进行中/未排期/已结束）共用
   useEffect(() => {
+    if (isLoading || !hasMore || listTab === "recent") return;
     const sentinel = sentinelRef.current;
     if (!sentinel) return;
 
-    // Find the scroll container
-    const scrollContainer = document.querySelector('.scrollbar-customer') as HTMLElement | null;
+    const scrollContainer = document.querySelector(".scrollbar-customer") as HTMLElement | null;
 
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries[0].isIntersecting && hasMoreRef.current && !isLoadingMoreRef.current) {
+        if (entries[0]?.isIntersecting && hasMoreRef.current && !isLoadingMoreRef.current) {
           void loadMoreData();
         }
       },
-      { 
+      {
         root: scrollContainer,
-        rootMargin: '100px',
-        threshold: 0.1 
-      }
+        rootMargin: "160px",
+        threshold: 0,
+      },
     );
 
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [loadMoreData, campaigns.length]);
+  }, [loadMoreData, campaigns.length, hasMore, isLoading, listTab]);
 
   const openCreateModal = () => {
     setFormName("");
@@ -454,8 +513,9 @@ export default function SocialCampaignsPage() {
     // Set batch generating flag - all fields show skeleton
     setIsBatchGenerating(true);
     setCompletedFields(new Set());
+    setGeneratingField(null);
 
-    // Launch all 3 requests concurrently
+    // Launch all 3 requests concurrently（同一套单字段接口）
     const namePromise = aiGenerateCampaignName(input)
       .then((result) => {
         setGeneratedContent((prev) => ({
@@ -471,7 +531,12 @@ export default function SocialCampaignsPage() {
 
     const themePromise = aiGenerateCampaignTheme(input)
       .then((result) => {
-        setGeneratedContent((prev) => prev ? { ...prev, theme: result.theme } : null);
+        setGeneratedContent((prev) => ({
+          name: prev?.name || "",
+          alternatives: prev?.alternatives || [],
+          theme: result.theme,
+          audience: prev?.audience || "",
+        }));
         setFormTheme(result.theme);
         setCompletedFields((prev) => new Set([...prev, "theme"]));
       })
@@ -479,7 +544,12 @@ export default function SocialCampaignsPage() {
 
     const audiencePromise = aiGenerateCampaignAudience(input)
       .then((result) => {
-        setGeneratedContent((prev) => prev ? { ...prev, audience: result.audience } : null);
+        setGeneratedContent((prev) => ({
+          name: prev?.name || "",
+          alternatives: prev?.alternatives || [],
+          theme: prev?.theme || "",
+          audience: result.audience,
+        }));
         setFormAudience(result.audience);
         setCompletedFields((prev) => new Set([...prev, "audience"]));
       })
@@ -522,7 +592,7 @@ export default function SocialCampaignsPage() {
     if (!platformType) errors.platformType = "请选择平台账号类型";
     if (!accountGroupId.trim()) errors.accountGroup = "请选择账号分组";
     if (!contentVolume.length || contentVolume.some((v) => v.count < 1)) {
-      errors.contentVolume = "请设置内容量";
+      errors.contentVolume = "请设置初始内容量";
     }
     const startErr = getCampaignDateRangeError(startDate, endDate);
     if (startErr) errors.dateRange = startErr;
@@ -547,20 +617,36 @@ export default function SocialCampaignsPage() {
   };
 
   const handleRegenerateField = async (field: "name" | "theme" | "audience") => {
+    if (isBatchGenerating || generatingField === field) return;
     const input = buildCampaignAiInput();
     setGeneratingField(field);
     try {
       if (field === "name") {
         const result = await aiGenerateCampaignName(input);
-        setGeneratedContent((prev) => prev ? { ...prev, name: result.name, alternatives: result.alternatives } : null);
+        setGeneratedContent((prev) => ({
+          name: result.name,
+          alternatives: result.alternatives || [],
+          theme: prev?.theme || formTheme,
+          audience: prev?.audience || formAudience,
+        }));
         setFormName(result.name);
       } else if (field === "theme") {
         const result = await aiGenerateCampaignTheme(input);
-        setGeneratedContent((prev) => prev ? { ...prev, theme: result.theme } : null);
+        setGeneratedContent((prev) => ({
+          name: prev?.name || formName,
+          alternatives: prev?.alternatives || [],
+          theme: result.theme,
+          audience: prev?.audience || formAudience,
+        }));
         setFormTheme(result.theme);
       } else if (field === "audience") {
         const result = await aiGenerateCampaignAudience(input);
-        setGeneratedContent((prev) => prev ? { ...prev, audience: result.audience } : null);
+        setGeneratedContent((prev) => ({
+          name: prev?.name || formName,
+          alternatives: prev?.alternatives || [],
+          theme: prev?.theme || formTheme,
+          audience: result.audience,
+        }));
         setFormAudience(result.audience);
       }
     } catch (err) {
@@ -752,9 +838,8 @@ export default function SocialCampaignsPage() {
 
   const handleDelete = async (campaignId: string) => {
     try {
-      // Clear dates to mark as draft instead of hard delete
-      await updateCampaign(campaignId, { startDate: null, endDate: null });
-      toast.success("活动已移至未排期")
+      await deleteCampaign(campaignId);
+      toast.success("活动已删除");
       await loadInitialData();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "操作失败";
@@ -813,6 +898,7 @@ export default function SocialCampaignsPage() {
           {([
             { key: "recent" as const, label: "最近创建" },
             { key: "all" as const, label: "全部" },
+            { key: "pending" as const, label: "未开始" },
             { key: "upcoming" as const, label: "即将开始" },
             { key: "active" as const, label: "进行中" },
             { key: "draft" as const, label: "未排期" },
@@ -833,9 +919,16 @@ export default function SocialCampaignsPage() {
         </div>
 
         {/* Column headers */}
-        <div className="grid grid-cols-[1fr_1fr_180px] gap-4 border-b border-[#E8E0D0] px-6 py-2.5 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+        <div
+          className={`grid gap-4 border-b border-[#E8E0D0] px-6 py-2.5 text-[11px] font-semibold tracking-wider text-slate-400 uppercase ${
+            listTab === "recent"
+              ? "grid-cols-[1fr_1fr_170px_180px]"
+              : "grid-cols-[1fr_1fr_180px]"
+          }`}
+        >
           <div>活动</div>
           <div>排期</div>
+          {listTab === "recent" ? <div>创建时间</div> : null}
           <div className="text-right">状态</div>
         </div>
 
@@ -874,7 +967,11 @@ export default function SocialCampaignsPage() {
               return (
                 <div
                   key={campaign.id}
-                  className="group grid grid-cols-[1fr_1fr_180px] gap-4 px-6 py-4 transition-colors hover:bg-[#FCFAF7] cursor-pointer"
+                  className={`group grid gap-4 px-6 py-4 transition-colors hover:bg-[#FCFAF7] cursor-pointer ${
+                    listTab === "recent"
+                      ? "grid-cols-[1fr_1fr_170px_180px]"
+                      : "grid-cols-[1fr_1fr_180px]"
+                  }`}
                   onClick={() => navigate(`/customer/social/campaigns/${campaign.id}`)}
                 >
                   {/* Column 1: Cover + Name + Strategy subtitle */}
@@ -914,7 +1011,13 @@ export default function SocialCampaignsPage() {
                     )}
                   </div>
 
-                  {/* Column 3: Status badge + Actions + Arrow */}
+                  {listTab === "recent" ? (
+                    <div className="flex items-center text-sm tabular-nums text-slate-600">
+                      {formatCreatedAtDateTime(campaign.createdAt)}
+                    </div>
+                  ) : null}
+
+                  {/* Status badge + Actions + Arrow */}
                   <div className="flex items-center justify-end gap-2">
                     {statusInfo ? (
                       <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-medium ${statusInfo.color}`}>
@@ -943,7 +1046,7 @@ export default function SocialCampaignsPage() {
         </div>
 
         {/* Infinite scroll sentinel */}
-        {hasMore && campaigns.length > 0 && (
+        {hasMore && campaigns.length > 0 && listTab !== "recent" && (
           <div ref={sentinelRef} className="flex items-center justify-center py-6">
             {isLoadingMore ? (
               <div className="flex items-center gap-2 text-sm text-slate-500">
@@ -958,7 +1061,9 @@ export default function SocialCampaignsPage() {
 
         {!hasMore && campaigns.length > 0 && (
           <div className="flex items-center justify-center py-6">
-            <p className="text-xs text-slate-400">{listTab === "recent" ? "已加载最新10项活动" : "已加载全部"}</p>
+            <p className="text-xs text-slate-400">
+              {listTab === "recent" ? "已加载最新20项活动" : "已加载全部"}
+            </p>
           </div>
         )}
       </section>
@@ -1323,7 +1428,7 @@ export default function SocialCampaignsPage() {
 
                     {/* Content Volume */}
                     <div>
-                      <label className="mb-2 block text-sm font-medium text-[#0B1B2B]">内容量 <span className="text-red-400">*</span></label>
+                      <label className="mb-2 block text-sm font-medium text-[#0B1B2B]">初始内容量 <span className="text-red-400">*</span></label>
                       <div className={`rounded-xl border bg-[#FCFAF7] p-4 ${createFormErrors.contentVolume ? "border-red-400" : "border-[#E8E0D0]"}`}>
                         {formPlatformType ? (
                           <>
@@ -1359,7 +1464,7 @@ export default function SocialCampaignsPage() {
                                       }}
                                       onBlur={() => {
                                         const msg = (!formContentVolume.length || formContentVolume.some((v) => v.count < 1))
-                                          ? "请设置内容量"
+                                          ? "请设置初始内容量"
                                           : undefined;
                                         setCreateFormErrors((prev) => {
                                           const next = { ...prev };
@@ -1538,7 +1643,7 @@ export default function SocialCampaignsPage() {
                         <p className="text-sm text-[#0B1B2B] line-clamp-2">{formDescription.trim() || "未提供"}</p>
                       </div>
                       <div>
-                        <span className="text-xs text-slate-400">内容量</span>
+                        <span className="text-xs text-slate-400">初始内容量</span>
                         <p className="text-sm font-medium text-[#0B1B2B]">
                           {formContentVolume.map((v) => `${v.count} ${CONTENT_TYPE_LABELS[v.type] || v.type}`).join("、") || "未设置"}
                         </p>
@@ -1564,11 +1669,17 @@ export default function SocialCampaignsPage() {
                     <div>
                       <div className="mb-2 flex items-center justify-between">
                         <label className="text-sm font-medium text-[#0B1B2B]">活动名称 <span className="text-red-400">*</span></label>
-                        <button onClick={() => handleRegenerateField("name")} disabled={isBatchGenerating || generatingField !== null} className="text-slate-400 transition-colors hover:text-[#D4AF37] disabled:opacity-40" title="重新生成">
-                          <RefreshCw size={14} className={(isBatchGenerating || generatingField === "name") ? "animate-spin" : ""} />
+                        <button
+                          type="button"
+                          onClick={() => void handleRegenerateField("name")}
+                          disabled={isBatchGenerating || generatingField === "name"}
+                          className="text-slate-400 transition-colors hover:text-[#D4AF37] disabled:opacity-40"
+                          title="重新生成"
+                        >
+                          <RefreshCw size={14} className={(isBatchGenerating && !completedFields.has("name")) || generatingField === "name" ? "animate-spin" : ""} />
                         </button>
                       </div>
-                      {isBatchGenerating && !completedFields.has("name") || generatingField === "name" ? (
+                      {(isBatchGenerating && !completedFields.has("name")) || generatingField === "name" ? (
                         <div className="h-11 rounded-xl bg-slate-100 animate-pulse" />
                       ) : (
                         <>
@@ -1577,7 +1688,7 @@ export default function SocialCampaignsPage() {
                             <div className="mt-2 flex flex-wrap gap-2">
                               <span className="text-xs text-slate-400">备选方案：</span>
                               {generatedContent.alternatives.map((alt, i) => (
-                                <button key={i} onClick={() => setFormName(alt)} className="rounded-lg border border-[#E8E0D0] bg-[#FCFAF7] px-2.5 py-1 text-xs text-slate-600 transition-colors hover:border-[#D4AF37]/35">
+                                <button key={i} type="button" onClick={() => setFormName(alt)} className="rounded-lg border border-[#E8E0D0] bg-[#FCFAF7] px-2.5 py-1 text-xs text-slate-600 transition-colors hover:border-[#D4AF37]/35">
                                   {alt}
                                 </button>
                               ))}
@@ -1591,11 +1702,17 @@ export default function SocialCampaignsPage() {
                     <div>
                       <div className="mb-2 flex items-center justify-between">
                         <label className="text-sm font-medium text-[#0B1B2B]">主题 <span className="text-red-400">*</span></label>
-                        <button onClick={() => handleRegenerateField("theme")} disabled={isBatchGenerating || generatingField !== null} className="text-slate-400 transition-colors hover:text-[#D4AF37] disabled:opacity-40" title="重新生成">
-                          <RefreshCw size={14} className={(isBatchGenerating || generatingField === "theme") ? "animate-spin" : ""} />
+                        <button
+                          type="button"
+                          onClick={() => void handleRegenerateField("theme")}
+                          disabled={isBatchGenerating || generatingField === "theme"}
+                          className="text-slate-400 transition-colors hover:text-[#D4AF37] disabled:opacity-40"
+                          title="重新生成"
+                        >
+                          <RefreshCw size={14} className={(isBatchGenerating && !completedFields.has("theme")) || generatingField === "theme" ? "animate-spin" : ""} />
                         </button>
                       </div>
-                      {isBatchGenerating && !completedFields.has("theme") || generatingField === "theme" ? (
+                      {(isBatchGenerating && !completedFields.has("theme")) || generatingField === "theme" ? (
                         <div className="space-y-2 rounded-xl border border-[#E8E0D0] p-3">
                           <div className="h-4 rounded bg-slate-100 animate-pulse" />
                           <div className="h-4 rounded bg-slate-100 animate-pulse" />
@@ -1610,11 +1727,17 @@ export default function SocialCampaignsPage() {
                     <div>
                       <div className="mb-2 flex items-center justify-between">
                         <label className="text-sm font-medium text-[#0B1B2B]">受众 <span className="text-red-400">*</span></label>
-                        <button onClick={() => handleRegenerateField("audience")} disabled={isBatchGenerating || generatingField !== null} className="text-slate-400 transition-colors hover:text-[#D4AF37] disabled:opacity-40" title="重新生成">
-                          <RefreshCw size={14} className={(isBatchGenerating || generatingField === "audience") ? "animate-spin" : ""} />
+                        <button
+                          type="button"
+                          onClick={() => void handleRegenerateField("audience")}
+                          disabled={isBatchGenerating || generatingField === "audience"}
+                          className="text-slate-400 transition-colors hover:text-[#D4AF37] disabled:opacity-40"
+                          title="重新生成"
+                        >
+                          <RefreshCw size={14} className={(isBatchGenerating && !completedFields.has("audience")) || generatingField === "audience" ? "animate-spin" : ""} />
                         </button>
                       </div>
-                      {isBatchGenerating && !completedFields.has("audience") || generatingField === "audience" ? (
+                      {(isBatchGenerating && !completedFields.has("audience")) || generatingField === "audience" ? (
                         <div className="h-20 rounded-xl bg-slate-100 animate-pulse" />
                       ) : (
                         <textarea value={formAudience} onChange={(e) => setFormAudience(e.target.value)} rows={3} className="w-full rounded-xl border border-[#E8E0D0] bg-white px-4 py-3 text-sm text-[#0B1B2B] placeholder:text-slate-500 outline-none transition-colors focus:border-[#D4AF37]" />

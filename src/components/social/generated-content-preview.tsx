@@ -31,7 +31,6 @@ import {
   updateGeneratedContentScheduledAt,
   updateGeneratedContentReview,
   updateGeneratedContentText,
-  updateGeneratedContentAccountGroup,
   getSocialAssetFilePath,
   uploadSocialAsset,
   importLocalSocialAsset,
@@ -161,9 +160,8 @@ export function GeneratedContentPreviewModal({
   }, []);
 
   const resolveEffectiveGroupId = useCallback(
-    (pendingGroupId: string, savedGroupId: string) =>
-      pendingGroupId || savedGroupId || content.accountGroupId || campaign?.accountGroupId || "",
-    [content.accountGroupId, campaign?.accountGroupId],
+    (groupId: string) => groupId || campaign?.accountGroupId || "",
+    [campaign?.accountGroupId],
   );
 
   const refreshBindingsForGroup = useCallback(async (groupId: string) => {
@@ -653,37 +651,32 @@ export function GeneratedContentPreviewModal({
   const isApproved = content.reviewStatus === 'approved';
   const isRejected = content.reviewStatus === 'rejected';
 
-  // Pending state for save/revert pattern
-  const initialAccountGroupId =
-    content.accountGroupId || campaign?.accountGroupId || "";
-  const [savedAccountGroupId, setSavedAccountGroupId] = useState(initialAccountGroupId);
-  const [pendingAccountGroupId, setPendingAccountGroupId] = useState(initialAccountGroupId);
+  // 账号分组仅 UI/发布运行时使用，默认活动分组，不落库、不参与 dirty
+  const [uiAccountGroupId, setUiAccountGroupId] = useState(campaign?.accountGroupId || "");
   const [savedPlatforms, setSavedPlatforms] = useState<string[]>(content.platforms || []);
   const [pendingPlatforms, setPendingPlatforms] = useState<string[]>(content.platforms || []);
   const [savedScheduledAt, setSavedScheduledAt] = useState<string | null>(content.scheduledAt || null);
   const [pendingScheduledAt, setPendingScheduledAt] = useState<string | null>(content.scheduledAt || null);
 
   useEffect(() => {
-    const groupId = content.accountGroupId || campaign?.accountGroupId || "";
-    setSavedAccountGroupId(groupId);
-    setPendingAccountGroupId(groupId);
+    setUiAccountGroupId(campaign?.accountGroupId || "");
     setSavedPlatforms(content.platforms || []);
     setPendingPlatforms(content.platforms || []);
     setSavedScheduledAt(content.scheduledAt || null);
     setPendingScheduledAt(content.scheduledAt || null);
-    void refreshBindingsForGroup(groupId);
-  }, [content.id, content.accountGroupId, content.platforms, content.scheduledAt, campaign?.accountGroupId, refreshBindingsForGroup]);
+    void refreshBindingsForGroup(campaign?.accountGroupId || "");
+  }, [content.id, content.platforms, content.scheduledAt, campaign?.accountGroupId, refreshBindingsForGroup]);
 
   useEffect(() => {
-    void refreshBindingsForGroup(pendingAccountGroupId);
-  }, [pendingAccountGroupId, refreshBindingsForGroup]);
+    void refreshBindingsForGroup(uiAccountGroupId);
+  }, [uiAccountGroupId, refreshBindingsForGroup]);
 
   const handlePlatformConnect = useCallback(
     (platformId: string) => {
-      const groupId = resolveEffectiveGroupId(pendingAccountGroupId, savedAccountGroupId);
+      const groupId = resolveEffectiveGroupId(uiAccountGroupId);
       void handleBrowserConnect(platformId, groupId);
     },
-    [pendingAccountGroupId, savedAccountGroupId, resolveEffectiveGroupId, handleBrowserConnect],
+    [uiAccountGroupId, resolveEffectiveGroupId, handleBrowserConnect],
   );
   const [isSaving, setIsSaving] = useState(false);
   const [hoveredPlatform, setHoveredPlatform] = useState<string | null>(null);
@@ -981,9 +974,8 @@ export function GeneratedContentPreviewModal({
       pendingPlatforms.length !== savedPlatforms.length ||
       pendingPlatforms.some((p, i) => p !== savedPlatforms[i]);
     const timeChanged = pendingScheduledAt !== savedScheduledAt;
-    const groupChanged = pendingAccountGroupId !== savedAccountGroupId;
-    return platformsChanged || timeChanged || groupChanged;
-  }, [pendingPlatforms, savedPlatforms, pendingScheduledAt, savedScheduledAt, pendingAccountGroupId, savedAccountGroupId]);
+    return platformsChanged || timeChanged;
+  }, [pendingPlatforms, savedPlatforms, pendingScheduledAt, savedScheduledAt]);
 
   // Handle platform checkbox toggle (no immediate save)
   const handlePlatformToggle = (platformId: string) => {
@@ -1122,14 +1114,6 @@ export function GeneratedContentPreviewModal({
         updated = await updateGeneratedContentScheduledAt(content.id, pendingScheduledAt);
         onContentUpdate(updated);
       }
-      if (pendingAccountGroupId !== savedAccountGroupId) {
-        updated = await updateGeneratedContentAccountGroup(
-          content.id,
-          pendingAccountGroupId.trim() || null,
-        );
-        onContentUpdate(updated);
-        setSavedAccountGroupId(pendingAccountGroupId);
-      }
       setSavedPlatforms([...pendingPlatforms]);
       setSavedScheduledAt(pendingScheduledAt);
       toast.success('已保存');
@@ -1144,11 +1128,10 @@ export function GeneratedContentPreviewModal({
   const handleRevert = () => {
     setPendingPlatforms([...savedPlatforms]);
     setPendingScheduledAt(savedScheduledAt);
-    setPendingAccountGroupId(savedAccountGroupId);
   };
 
   const handleAccountGroupChange = (value: string) => {
-    setPendingAccountGroupId(value);
+    setUiAccountGroupId(value);
   };
 
   // Navigation handlers
@@ -1779,12 +1762,10 @@ export function GeneratedContentPreviewModal({
           <div className="px-4 py-3 border-b border-[#E8E0D0]">
             <h4 className="text-sm font-medium text-slate-500 mb-2">账号分组</h4>
             <select
-              value={pendingAccountGroupId}
+              value={uiAccountGroupId}
               onChange={(e) => handleAccountGroupChange(e.target.value)}
               disabled={isSaving}
-              className={`w-full rounded-xl border bg-white px-3 py-2 text-sm text-[#0B1B2B] outline-none transition-colors focus:border-[#D4AF37] ${
-                pendingAccountGroupId !== savedAccountGroupId ? "border-amber-300 ring-1 ring-amber-200/60" : "border-[#E8E0D0]"
-              }`}
+              className="w-full rounded-xl border border-[#E8E0D0] bg-white px-3 py-2 text-sm text-[#0B1B2B] outline-none transition-colors focus:border-[#D4AF37]"
             >
               <option value="">未选择</option>
               {accountGroups.map((g) => (

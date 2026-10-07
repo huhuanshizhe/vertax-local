@@ -14,8 +14,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let message = `请求失败 (${res.status})`;
     try {
-      const body = (await res.json()) as { message?: string; error?: string };
-      message = body.message || body.error || message;
+      const body = (await res.json()) as {
+        message?: string;
+        error?: string;
+        detail?: string | { message?: string };
+      };
+      if (typeof body.detail === "string" && body.detail.trim()) {
+        message = body.detail;
+      } else if (body.detail && typeof body.detail === "object" && typeof body.detail.message === "string") {
+        message = body.detail.message;
+      } else {
+        message = body.message || body.error || message;
+      }
     } catch {
       /* ignore */
     }
@@ -25,31 +35,24 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-export type DonutBrowserConfig = {
+export type FpbBrowserConfig = {
   apiToken: string;
   binPath: string;
   hasToken: boolean;
   baseUrl: string;
 };
 
-export type DonutBrowserStatus = {
+export type FpbBrowserStatus = {
   running: boolean;
   configured?: boolean;
   /** null = 尚未探测（浏览器未运行） */
-  tokenOk?: boolean | null;
-  /** null = 尚未探测 */
-  coreReady?: boolean | null;
-  /** 已下载的浏览器核心版本列表 */
-  versions?: string[];
+  available?: boolean | null;
   message?: string;
 };
 
-export type DonutProfile = {
+export type FpbProfile = {
   id: string;
   name: string;
-  browser?: string;
-  version?: string;
-  proxyId?: string | null;
   remoteDebuggingPort?: number | null;
   isOpen: boolean;
 };
@@ -81,23 +84,23 @@ export type SocialAccountGroupDetail = SocialAccountGroup & {
 
 export const BROWSER_PLATFORM_DEFS = BROWSER_INTEGRATION_PLATFORMS;
 
-export function getBrowserStatus(): Promise<DonutBrowserStatus> {
+export function getBrowserStatus(): Promise<FpbBrowserStatus> {
   return request("browser/status");
 }
 
-export function startBrowser(): Promise<DonutBrowserStatus> {
+export function startBrowser(): Promise<FpbBrowserStatus> {
   return request("browser/start", { method: "POST", body: "{}" });
 }
 
-export function getBrowserConfig(): Promise<DonutBrowserConfig> {
+export function getBrowserConfig(): Promise<FpbBrowserConfig> {
   return request("browser/config");
 }
 
-export function saveBrowserConfig(input: { apiToken?: string; binPath?: string }): Promise<DonutBrowserConfig> {
+export function saveBrowserConfig(input: { apiToken?: string; binPath?: string }): Promise<FpbBrowserConfig> {
   return request("browser/config", { method: "PUT", body: JSON.stringify(input) });
 }
 
-export function listBrowserProfiles(): Promise<{ total: number; profiles: DonutProfile[] }> {
+export function listBrowserProfiles(): Promise<{ total: number; profiles: FpbProfile[] }> {
   return request("browser/profiles");
 }
 
@@ -169,6 +172,17 @@ export function loginBrowserBinding(groupId: string, platform: string): Promise<
 export function whoamiBrowserBinding(groupId: string, platform: string): Promise<SocialAccountGroupDetail> {
   return request(
     `account-groups/${encodeURIComponent(groupId)}/bindings/${encodeURIComponent(platform)}/whoami`,
+    { method: "POST", body: "{}" },
+  );
+}
+
+/** 取消进行中的 login/whoami（服务端杀掉 opencli spawn） */
+export function cancelBrowserBindingAuth(
+  groupId: string,
+  platform: string,
+): Promise<{ cancelled: boolean; message?: string }> {
+  return request(
+    `account-groups/${encodeURIComponent(groupId)}/bindings/${encodeURIComponent(platform)}/cancel-auth`,
     { method: "POST", body: "{}" },
   );
 }

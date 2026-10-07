@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getDb, schema } from '../src/db/index.js';
 import { nowIso, toJson } from '../src/common/json.js';
+import { RemoteParserClient } from '../src/kb/remote-parser.client.js';
 import { JobsService } from '../src/queue/jobs.service.js';
 import { SocialService } from '../src/social/social.service.js';
 import {
@@ -17,7 +18,7 @@ describe('SocialService', () => {
   beforeEach(() => {
     tmp = prepareTempDb('vertax-social-');
     seedOwnerUser();
-    svc = new SocialService(new JobsService());
+    svc = new SocialService(new JobsService(), new RemoteParserClient());
   });
 
   afterEach(() => {
@@ -59,7 +60,7 @@ describe('SocialService', () => {
     expect(week.campaigns.some((c: { id: string }) => c.id === a.id)).toBe(true);
   });
 
-  it('campaigns list/create/get/patch/delete; status variety; asset switches on create', () => {
+  it('campaigns list/create/get/patch/delete; status from dates; asset switches on create', () => {
     const draft = svc.createCampaign({
       name: '草稿活动',
       status: 'draft',
@@ -68,25 +69,39 @@ describe('SocialService', () => {
       useMediaFiles: true,
       useBrandProfile: false,
     });
+    expect(draft.status).toBe('draft'); // missing endDate
     expect(draft.useSourceFiles).toBe(true);
     expect(draft.useMediaFiles).toBe(true);
     expect(draft.useBrandProfile).toBe(false);
 
-    svc.createCampaign({ name: '进行中', status: 'active' });
-    svc.createCampaign({ name: '已完成', status: 'completed' });
+    const unscheduled = svc.createCampaign({ name: '未排期', status: 'active' });
+    expect(unscheduled.status).toBe('draft');
+
+    const active = svc.createCampaign({
+      name: '进行中',
+      startDate: '2020-01-01T00:00:00+08:00',
+      endDate: '2099-12-31T00:00:00+08:00',
+    });
+    expect(active.status).toBe('active');
 
     const list = svc.listCampaigns();
     const statuses = new Set(list.map((c: { status: string }) => c.status));
     expect(statuses.has('draft')).toBe(true);
     expect(statuses.has('active')).toBe(true);
-    expect(statuses.has('completed')).toBe(true);
+
+    const byStatus = svc.listCampaigns({ status: 'active' });
+    expect(byStatus.every((c: { status: string }) => c.status === 'active')).toBe(true);
 
     const detail = svc.getCampaign(draft.id);
     expect(detail.name).toBe('草稿活动');
 
-    const patched = svc.patchCampaign(draft.id, { name: '草稿活动-改', status: 'active' });
+    const patched = svc.patchCampaign(draft.id, {
+      name: '草稿活动-改',
+      startDate: '2090-01-01T00:00:00+08:00',
+      endDate: '2090-01-14T00:00:00+08:00',
+    });
     expect(patched.name).toBe('草稿活动-改');
-    expect(patched.status).toBe('active');
+    expect(patched.status).toBe('pending');
 
     svc.deleteCampaign(draft.id);
     expect(svc.listCampaigns().some((c: { id: string }) => c.id === draft.id)).toBe(false);
