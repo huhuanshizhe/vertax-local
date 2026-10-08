@@ -96,6 +96,10 @@ import { renderAssistantMarkdown } from "@/lib/customer/assistant-markdown";
 import { useChat } from "@ai-sdk/react";
 import { type UIMessage } from "ai";
 
+/** 与后端 prompt-gen / patchGeneratedText 一致 */
+const POST_TITLE_MAX_CHARS = 90;
+const POST_BODY_MAX_CHARS = 1500;
+
 function stripVertaxJsonFences(text: string): string {
   return text.replace(/```vertax-json\s*[\s\S]*?```/gi, "").trim();
 }
@@ -318,6 +322,12 @@ export function GeneratedContentPreviewModal({
       toast.error("没有已连接的平台可发布");
       return;
     }
+    // 锁定本轮勾选：发布过程中 checkbox 变灰也保持当前选择
+    setPendingPlatforms(targetPlatforms);
+    // 本轮平台日志从空开始（后端也会清落盘）
+    if (logPanelPlatform && targetPlatforms.includes(logPanelPlatform)) {
+      setStoredPlatformLog(null);
+    }
     publishPollAbortRef.current?.abort();
     const ac = new AbortController();
     publishPollAbortRef.current = ac;
@@ -342,7 +352,7 @@ export function GeneratedContentPreviewModal({
       if (err instanceof DOMException && err.name === "AbortError") return;
       toast.error(err instanceof Error ? err.message : "发布失败，请重试");
     }
-  }, [browserStatuses, content, onContentUpdate, uiAccountGroupId]);
+  }, [browserStatuses, content, logPanelPlatform, onContentUpdate, uiAccountGroupId]);
 
   // ── Review handler ──
   const handleReview = useCallback(async (reviewStatus: 'approved' | 'rejected') => {
@@ -736,12 +746,18 @@ export function GeneratedContentPreviewModal({
 
   useEffect(() => {
     setUiAccountGroupId(campaign?.accountGroupId || "");
+    // 只同步「已保存」基准；临时勾选/排期由用户编辑或切帖（content.id）重置，
+    // 发布结束勿用服务端 platforms 并集盖回，否则未保存的少选会丢。
     setSavedPlatforms(content.platforms || []);
-    setPendingPlatforms(content.platforms || []);
     setSavedScheduledAt(content.scheduledAt || null);
-    setPendingScheduledAt(content.scheduledAt || null);
     void refreshBindingsForGroup(campaign?.accountGroupId || "");
-  }, [content.id, content.platforms, content.scheduledAt, campaign?.accountGroupId, refreshBindingsForGroup]);
+  }, [
+    content.id,
+    content.platforms,
+    content.scheduledAt,
+    campaign?.accountGroupId,
+    refreshBindingsForGroup,
+  ]);
 
   useEffect(() => {
     void refreshBindingsForGroup(uiAccountGroupId);
@@ -890,10 +906,10 @@ export function GeneratedContentPreviewModal({
 
   const applyContentPatch = useCallback(async (patch: ContentPatchPayload) => {
     if (patch.title !== undefined) {
-      setDraftTitle(patch.title);
+      setDraftTitle(String(patch.title || "").slice(0, POST_TITLE_MAX_CHARS));
     }
     if (patch.textContent !== undefined) {
-      setDraftTextContent(patch.textContent);
+      setDraftTextContent(String(patch.textContent || "").slice(0, POST_BODY_MAX_CHARS));
     }
     if (patch.imageUrl !== undefined) {
       setDraftImageUrl(patch.imageUrl || "");
@@ -1588,7 +1604,8 @@ export function GeneratedContentPreviewModal({
                     ref={titleInputRef}
                     type="text"
                     value={draftTitle}
-                    onChange={(e) => setDraftTitle(e.target.value)}
+                    maxLength={POST_TITLE_MAX_CHARS}
+                    onChange={(e) => setDraftTitle(e.target.value.slice(0, POST_TITLE_MAX_CHARS))}
                     onBlur={finishEditTextField}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
@@ -1603,6 +1620,9 @@ export function GeneratedContentPreviewModal({
                     placeholder="输入标题..."
                     className="w-full bg-transparent text-base font-semibold text-[#0B1B2B] outline-none placeholder:text-slate-300"
                   />
+                  <p className="mt-1.5 text-right text-[11px] text-slate-400">
+                    {draftTitle.length}/{POST_TITLE_MAX_CHARS}
+                  </p>
                 </div>
               ) : (
                 <div className="rounded-xl border border-[#E8E0D0] bg-white p-4">
@@ -1676,7 +1696,8 @@ export function GeneratedContentPreviewModal({
                   <textarea
                     ref={textInputRef}
                     value={draftTextContent}
-                    onChange={(e) => setDraftTextContent(e.target.value)}
+                    maxLength={POST_BODY_MAX_CHARS}
+                    onChange={(e) => setDraftTextContent(e.target.value.slice(0, POST_BODY_MAX_CHARS))}
                     onBlur={finishEditTextField}
                     onKeyDown={(e) => {
                       if (e.key === "Escape") {
@@ -1688,6 +1709,9 @@ export function GeneratedContentPreviewModal({
                     rows={Math.max(14, draftTextContent.split("\n").length + 2)}
                     className="min-h-[280px] w-full resize-y bg-transparent text-sm leading-relaxed text-[#0B1B2B] outline-none placeholder:text-slate-300 whitespace-pre-wrap"
                   />
+                  <p className="mt-1.5 text-right text-[11px] text-slate-400">
+                    {draftTextContent.length}/{POST_BODY_MAX_CHARS}
+                  </p>
                 </div>
               ) : (
                 <div className="rounded-xl border border-[#E8E0D0] bg-white p-4">

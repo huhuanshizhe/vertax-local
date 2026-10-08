@@ -450,6 +450,22 @@ export async function generateVideoPrompt(opts: {
   return chatText(system, user, { maxTokens: 3072 });
 }
 
+/** 帖子标题/正文硬上限（LLM 产出与 API/UI 共用）。 */
+export const POST_TITLE_MAX_CHARS = 90;
+export const POST_BODY_MAX_CHARS = 1500;
+
+export function clampPostTitle(value: string | null | undefined): string | null {
+  const t = String(value ?? '').trim();
+  if (!t) return null;
+  return t.length <= POST_TITLE_MAX_CHARS ? t : t.slice(0, POST_TITLE_MAX_CHARS);
+}
+
+export function clampPostBody(value: string | null | undefined): string | null {
+  const t = String(value ?? '').trim();
+  if (!t) return null;
+  return t.length <= POST_BODY_MAX_CHARS ? t : t.slice(0, POST_BODY_MAX_CHARS);
+}
+
 export async function generatePostCopy(opts: {
   textPrompt: string;
   campaignContext: string;
@@ -460,8 +476,8 @@ export async function generatePostCopy(opts: {
     'You are a social media content expert. Write a high-quality social media post in English based on the provided prompt.\n\n' +
     'STRICT RULES:\n' +
     '1. ALL content must be in English.\n' +
-    '2. Generate a short, catchy TITLE (max 60 characters) that hooks the reader.\n' +
-    '3. The body should be 2-4 short paragraphs, each 1-3 sentences max.\n' +
+    `2. Generate a short, catchy TITLE (hard max ${POST_TITLE_MAX_CHARS} characters) that hooks the reader.\n` +
+    `3. Keep the body concise: 2-4 short paragraphs, each 1-3 sentences; hard max ${POST_BODY_MAX_CHARS} characters total for the body.\n` +
     '4. Use plain business language only - NO markdown, NO code blocks, NO hashtags symbols, NO emoji, NO bullet points, NO numbered lists.\n' +
     '5. Write like a human posting on social media - conversational, concise, engaging.\n' +
     '6. End with a clear call-to-action (CTA).\n' +
@@ -478,9 +494,11 @@ export async function generatePostCopy(opts: {
   const user = `Post writing prompt:\n${opts.textPrompt}\n\nCampaign information:\n${opts.campaignContext}`;
   const raw = await chatText(system, user, { temperature: 0.8, maxTokens: 2048 });
   const idx = raw.indexOf('\n');
-  if (idx < 0) return { title: raw.trim() || null, textContent: null };
+  if (idx < 0) {
+    return { title: clampPostTitle(raw), textContent: null };
+  }
   return {
-    title: raw.slice(0, idx).trim() || null,
-    textContent: raw.slice(idx + 1).trim() || null,
+    title: clampPostTitle(raw.slice(0, idx)),
+    textContent: clampPostBody(raw.slice(idx + 1)),
   };
 }

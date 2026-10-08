@@ -5,5 +5,6 @@ import { AppSettingsService } from './app-settings.service.js';
 @Module({
   controllers: [AppSettingsController],
   providers: [AppSettingsService],
+  exports: [AppSettingsService],
 })
 export class AppSettingsModule {}

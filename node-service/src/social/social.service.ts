@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { and, asc, desc, eq, gte, inArray, isNull, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lte, ne } from 'drizzle-orm';
+import { AppSettingsService } from '../app-settings/app-settings.service.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   createReadStream,
@@ -19,7 +20,7 @@ import {
   resolve as pathResolve,
 } from 'node:path';
 import { badRequest, notFound } from '../common/errors.js';
-import { nowIso, parseAppDate, parseJson, toJson, wallDateYmd } from '../common/json.js';
+import { nowIso, parseAppDate, parseJson, toJson } from '../common/json.js';
 import { generateImage, generateVideo, videoPromptDurationSec } from '../common/media-gen.js';
 import { requireOwnerUserId } from '../common/owner.js';
 import { getUploadRootDir, getWorkspaceDir } from '../common/paths.js';
@@ -32,7 +33,11 @@ import {
   buildCampaignContext,
   collectCampaignMaterials,
   generateImagePrompt,
+  clampPostBody,
+  clampPostTitle,
   generatePostCopy,
+  POST_BODY_MAX_CHARS,
+  POST_TITLE_MAX_CHARS,
   generateTextPrompt,
   generateVideoPrompt,
   getBrandProfile,
@@ -49,6 +54,7 @@ import {
   computeCampaignStatus,
 } from './campaign-status.js';
 import {
+  clearPlatformPublishLog,
   loadPlatformPublishLog,
   savePlatformPublishLog,
 } from './publish-log-store.js';
@@ -159,19 +165,26 @@ function campaignStartInRange(
   return true;
 }
 
-/** Frontend calendar/campaign UI expects platform id string[]. */
+/** Frontend calendar/campaign UI expects platform id string[]. 保序去重。 */
 function normalizePlatforms(raw: unknown): string[] {
   const parsed = typeof raw === 'string' ? parseJson<unknown>(raw, []) : raw;
+  let list: string[] = [];
   if (Array.isArray(parsed)) {
-    return parsed.map((p) => String(p || '').trim()).filter(Boolean);
-  }
-  if (parsed && typeof parsed === 'object') {
-    return Object.entries(parsed as Record<string, unknown>)
+    list = parsed.map((p) => String(p || '').trim()).filter(Boolean);
+  } else if (parsed && typeof parsed === 'object') {
+    list = Object.entries(parsed as Record<string, unknown>)
       .filter(([, v]) => v === true || v === 1 || v === '1' || typeof v === 'string')
       .map(([k, v]) => (typeof v === 'string' && v.trim() && v !== 'true' ? v.trim() : k.trim()))
       .filter(Boolean);
   }
-  return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of list) {
+    if (seen.has(p)) continue;
+    seen.add(p);
+    out.push(p);
+  }
+  return out;
 }
 
 /** 帖子内容生成态（与提示词文案 status 分离） */
@@ -193,6 +206,14 @@ function contentStatusPatch(status: ContentGenStatus): {
 }
 
 const PREGENERATE_LEAD_MS = 2 * 24 * 60 * 60 * 1000;
+/** 自动发布宽限：计划发布时间起 24 小时内仍可入队（提示词自动生成无此宽限） */
+const AUTO_PUBLISH_GRACE_MS = 24 * 60 * 60 * 1000;
+/** 同一帖多平台串行发布时，平台之间同步间隔 */
+const PUBLISH_PLATFORM_GAP_MS = 5_000;
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export type PlatformPublishRecord = {
   platform: string;
@@ -356,6 +377,7 @@ export class SocialService {
     @Inject(JobsService) private readonly jobs: JobsService,
     @Inject(RemoteParserClient) private readonly parser: RemoteParserClient,
     @Inject(SocialBrowserService) private readonly browser: SocialBrowserService,
+    @Inject(AppSettingsService) private readonly appSettings: AppSettingsService,
   ) {}
 
   listAccounts() {
@@ -1521,8 +1543,8 @@ export class SocialService {
         .update(schema.generatedContent)
         .set({
           status: 'completed',
-          title: copy.title,
-          textContent: copy.textContent,
+          title: clampPostTitle(copy.title),
+          textContent: clampPostBody(copy.textContent),
           imageUrl,
           videoUrl,
           contentType,
@@ -1565,7 +1587,7 @@ export class SocialService {
 
   /**
    * 5 分钟扫描：upcoming/active 活动下，计划发布时间前 2 天内、尚未生成且无 taskId 的提示词，入队生成。
-   * 独立 cron 调用；不堆积（调度层 waitForCompletion + 内存锁）。
+   * 过期：已达/超过计划发布时间完整时分秒即跳过（无 24h 宽限）。
    */
   async scanPregenerateContentPrompts(): Promise<{ checked: number; enqueued: number; skipped: number }> {
     const campaigns = getDb()
@@ -1606,7 +1628,7 @@ export class SocialService {
         continue;
       }
       const scheduledMs = scheduled.getTime();
-      // 计划发布时间已过：不再自动生成
+      // 已达/超过计划发布时间（完整时分秒）：不再自动生成
       if (nowMs >= scheduledMs) {
         skipped += 1;
         continue;
@@ -1631,8 +1653,8 @@ export class SocialService {
   }
 
   /**
-   * 独立 5 分钟：寻找已生成、审核通过（或未拒绝）、计划发布时间已到、尚未发布的帖子并入队浏览器发布。
-   * 过期：计划发布日须为「今天」（APP_TIMEZONE 0:00–24:00）；跨日仍未发布的不再自动找回。
+   * 独立 5 分钟：寻找已生成、未标「不发布」、计划发布时间已到、尚未发布的帖子并入队浏览器发布。
+   * 过期：超过计划发布时间 24 小时仍未发布的不再自动找回；reviewStatus=rejected 永不入队。
    */
   async scanDueBrowserPublish(): Promise<{ checked: number; enqueued: number; skipped: number }> {
     const campaigns = getDb()
@@ -1661,13 +1683,13 @@ export class SocialService {
           inArray(schema.generatedContent.campaignId, campaignIds),
           eq(schema.generatedContent.status, 'completed'),
           eq(schema.generatedContent.publishStatus, 'unpublished'),
+          // 明确「不发布」不进自动发布
+          ne(schema.generatedContent.reviewStatus, 'rejected'),
         ),
       )
       .all();
 
-    const now = new Date();
-    const nowMs = now.getTime();
-    const todayYmd = wallDateYmd(now);
+    const nowMs = Date.now();
     let enqueued = 0;
     let skipped = 0;
 
@@ -1681,13 +1703,14 @@ export class SocialService {
         skipped += 1;
         continue;
       }
+      const scheduledMs = scheduled.getTime();
       // 1) 未到计划发布时间
-      if (nowMs < scheduled.getTime()) {
+      if (nowMs < scheduledMs) {
         skipped += 1;
         continue;
       }
-      // 2) 仅当天排期可自动发布；跨日后不再找回
-      if (wallDateYmd(scheduled) !== todayYmd) {
+      // 2) 超过计划发布时间 24 小时：不再自动发布
+      if (nowMs >= scheduledMs + AUTO_PUBLISH_GRACE_MS) {
         skipped += 1;
         continue;
       }
@@ -1830,6 +1853,9 @@ export class SocialService {
     if (updateTitle) {
       if (body.title != null && typeof body.title !== 'string') badRequest('title must be a string');
       const normalized = String(body.title ?? '').trim();
+      if (normalized.length > POST_TITLE_MAX_CHARS) {
+        badRequest(`标题不能超过 ${POST_TITLE_MAX_CHARS} 字`);
+      }
       next.title = normalized || null;
     }
     if (updateText) {
@@ -1838,6 +1864,9 @@ export class SocialService {
         : body.text_content;
       if (raw != null && typeof raw !== 'string') badRequest('textContent must be a string');
       const normalized = String(raw ?? '').trim();
+      if (normalized.length > POST_BODY_MAX_CHARS) {
+        badRequest(`正文不能超过 ${POST_BODY_MAX_CHARS} 字`);
+      }
       next.textContent = normalized || null;
     }
     if (updateImage) {
@@ -1915,9 +1944,15 @@ export class SocialService {
     if (!row) notFound('生成内容不存在');
     const key = String(platform || '').trim();
     if (!key) badRequest('缺少平台');
-    // 发布中优先返回内存/DB 进度；否则读独立落盘日志
+    // 发布中 / 本轮已重置的 live 优先，避免读到上一轮落盘日志
     const live = parsePublishResults(row.publishResults).find((r) => r.platform === key);
-    if (live && (row.publishStatus === 'publishing' || live.status === 'running' || live.lines.length > 0)) {
+    if (
+      live &&
+      (row.publishStatus === 'publishing' ||
+        live.status === 'running' ||
+        live.status === 'pending' ||
+        live.lines.length > 0)
+    ) {
       return {
         contentId: gcId,
         platform: key,
@@ -2012,20 +2047,23 @@ export class SocialService {
     const reviewStatus = row.reviewStatus === 'rejected' ? row.reviewStatus : 'approved';
     if (row.reviewStatus === 'rejected') badRequest('内容已拒绝，无法发布');
 
-    // 保留往轮其他社媒的状态/日志；仅重置本轮选中平台
+    // 保留往轮其他社媒的状态/日志；仅重置本轮选中平台（内存 + 落盘日志一并清空）
     const prevResults = parsePublishResults(row.publishResults);
     const thisRoundSet = new Set(platformsThisRound);
     const kept = prevResults.filter((r) => !thisRoundSet.has(r.platform));
-    const resetThisRound: PlatformPublishRecord[] = platformsThisRound.map((platform) => ({
-      platform,
-      status: 'pending',
-      lines: [],
-      error: null,
-      url: null,
-      postId: null,
-      startedAt: null,
-      finishedAt: null,
-    }));
+    const resetThisRound: PlatformPublishRecord[] = platformsThisRound.map((platform) => {
+      clearPlatformPublishLog(gcId, platform);
+      return {
+        platform,
+        status: 'pending' as const,
+        lines: [],
+        error: null,
+        url: null,
+        postId: null,
+        startedAt: null,
+        finishedAt: null,
+      };
+    });
     const publishResults = [...kept, ...resetThisRound];
 
     // platforms 字段取并集，避免本轮少选把历史平台从帖子配置里抹掉
@@ -2132,6 +2170,10 @@ export class SocialService {
     const text = buildPublishContentText(row.title, row.textContent);
     const imagePath = this.resolveMediaLocalPath(row.imageUrl);
     const videoPath = this.resolveMediaLocalPath(row.videoUrl);
+    const dryRun = this.appSettings.isDebugModeEnabled();
+    if (dryRun) {
+      this.logger.log(`executeBrowserPublish ${gcId}: debug mode → dry-run`);
+    }
 
     const flushThrottle = new Map<string, number>();
     const appendLine = (platform: string, line: string) => {
@@ -2178,9 +2220,16 @@ export class SocialService {
           if (rec.status === 'failed') this.persistPlatformPublishLog(gcId, rec);
         }
       } else {
+        let publishedInThisRun = 0;
         for (let i = 0; i < results.length; i++) {
           const rec = results[i]!;
           if (rec.status === 'success' || rec.status === 'failed' || rec.status === 'skipped') continue;
+
+          // 立即发布 / 重新发布 / job：相邻社媒之间同步间隔 5 秒
+          if (publishedInThisRun > 0) {
+            await sleepMs(PUBLISH_PLATFORM_GAP_MS);
+          }
+          publishedInThisRun += 1;
 
           const platform = rec.platform;
           const startedAt = nowIso();
@@ -2221,9 +2270,11 @@ export class SocialService {
               images?: string[];
               videos?: string[];
               onLine: (line: string) => void;
+              dryRun?: boolean;
             } = {
               text,
               onLine: (line) => appendLine(platform, line),
+              dryRun,
             };
             if (images.length && (platform === 'linkedin' || platform === 'x' || platform === 'twitter' || platform === 'facebook' || platform === 'instagram')) {
               publishOpts.images = images;
@@ -2235,6 +2286,7 @@ export class SocialService {
 
             const outcome = await this.browser.publish(accountGroupId, platform, publishOpts);
             if (outcome.ok) {
+              if (dryRun) appendLine(platform, '[调试模式] dry-run 成功，视为发布成功');
               results[i] = {
                 ...results[i]!,
                 status: 'success',

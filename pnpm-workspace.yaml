@@ -13,6 +13,7 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - '@woosau/fingerprint-browser-control'
   - '@woosau/opencli'
+  - playwright-core@1.64.0
 
 onlyBuiltDependencies:
   - esbuild

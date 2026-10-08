@@ -2,6 +2,8 @@ import { getApiBaseUrl } from '@/lib/api-base';
 export type SocialIntegrationMode = "browser" | "api";
 
 export const SOCIAL_INTEGRATION_MODE_KEY = "social.integration_mode";
+/** 全局调试模式（DB appConfig，后端 job/API 同读） */
+export const DEBUG_MODE_KEY = "app.debug_mode";
 
 export type AppSettingsMap = Record<string, unknown>;
 
@@ -47,4 +49,9 @@ export async function patchAppSettings(patch: AppSettingsMap): Promise<AppSettin
 export function readSocialIntegrationMode(settings: AppSettingsMap): SocialIntegrationMode {
   const raw = settings[SOCIAL_INTEGRATION_MODE_KEY];
   return raw === "api" ? "api" : "browser";
+}
+
+export function readDebugMode(settings: AppSettingsMap): boolean {
+  const raw = settings[DEBUG_MODE_KEY];
+  return raw === true || raw === 1 || raw === "1" || String(raw).toLowerCase() === "true";
 }

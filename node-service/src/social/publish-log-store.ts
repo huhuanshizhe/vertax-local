@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getDataDir } from '../common/paths.js';
 import { parseJson } from '../common/json.js';
@@ -41,6 +41,17 @@ export function savePlatformPublishLog(record: PlatformPublishLogRecord): void {
   if (!contentId || !platform) return;
   const path = publishLogFilePath(contentId, platform);
   writeFileSync(path, JSON.stringify(record, null, 2), 'utf8');
+}
+
+/** 某平台重新发布前清空落盘日志，避免新旧日志顺延拼接。 */
+export function clearPlatformPublishLog(contentId: string, platform: string): void {
+  const path = publishLogFilePath(contentId, platform);
+  if (!existsSync(path)) return;
+  try {
+    unlinkSync(path);
+  } catch {
+    /* 删除失败不阻断发布 */
+  }
 }
 
 export function loadPlatformPublishLog(

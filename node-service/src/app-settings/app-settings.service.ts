@@ -4,6 +4,8 @@ import { getDb, schema } from '../db/index.js';
 import { parseJson, toJson, nowIso } from '../common/json.js';
 
 const SOCIAL_MODE_KEY = 'social.integration_mode';
+/** 全局调试模式：开启后社媒发布走 opencli --dry-run，成功即视为发布成功 */
+export const DEBUG_MODE_KEY = 'app.debug_mode';
 
 @Injectable()
 export class AppSettingsService {
@@ -15,6 +17,26 @@ export class AppSettingsService {
         .values({ key: SOCIAL_MODE_KEY, value: toJson('browser'), description: null, updatedAt: nowIso() })
         .run();
     }
+    const debugRow = db.select().from(schema.appConfig).where(eq(schema.appConfig.key, DEBUG_MODE_KEY)).get();
+    if (!debugRow) {
+      db.insert(schema.appConfig)
+        .values({
+          key: DEBUG_MODE_KEY,
+          value: toJson(false),
+          description: '调试模式：社媒发布 dry-run',
+          updatedAt: nowIso(),
+        })
+        .run();
+    }
+  }
+
+  /** 供 job / 发布链路读取；未配置视为关闭 */
+  isDebugModeEnabled(): boolean {
+    this.ensureDefaults();
+    const row = getDb().select().from(schema.appConfig).where(eq(schema.appConfig.key, DEBUG_MODE_KEY)).get();
+    if (!row) return false;
+    const v = parseJson<unknown>(row.value, row.value);
+    return v === true || v === 1 || v === '1' || String(v).toLowerCase() === 'true';
   }
 
   listMap() {
@@ -53,6 +75,9 @@ export class AppSettingsService {
           throw new BadRequestException('social.integration_mode 仅支持 browser 或 api');
         }
         value = mode;
+      }
+      if (key === DEBUG_MODE_KEY) {
+        value = rawValue === true || rawValue === 1 || rawValue === '1' || String(rawValue).toLowerCase() === 'true';
       }
       const existing = db.select().from(schema.appConfig).where(eq(schema.appConfig.key, key)).get();
       if (existing) {

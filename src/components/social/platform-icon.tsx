@@ -172,12 +172,21 @@ export function PlatformIcon({ platform, size = 16, className }: PlatformIconPro
   }
 }
 
-/** 平台图标行：多个平台图标横向排列 */
+/** 平台图标行：多个平台图标横向排列（保序去重，避免历史脏数据叠图标） */
 export function PlatformIconRow({ platforms, size = 16, gap = 4 }: { platforms: string[]; size?: number; gap?: number }) {
   if (!platforms || platforms.length === 0) return null;
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const p of platforms) {
+    const key = String(p || "").trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(key);
+  }
+  if (unique.length === 0) return null;
   return (
     <div className="flex items-center gap-1" style={{ gap: `${gap}px` }}>
-      {platforms.map((p) => (
+      {unique.map((p) => (
         <PlatformIcon key={p} platform={p} size={size} />
       ))}
     </div>

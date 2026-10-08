@@ -56,6 +56,17 @@ function resolveOpencliMain(): string {
   return main;
 }
 
+/** 审计日志 / Nest 日志用的可复制命令行（含空格参数加引号） */
+function formatSpawnCommand(executable: string, args: string[]): string {
+  const quote = (s: string) => {
+    const t = String(s ?? '');
+    if (!t) return '""';
+    if (!/[\s"\\]/.test(t)) return t;
+    return `"${t.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  };
+  return [executable, ...args].map(quote).join(' ');
+}
+
 function mapPlatformToOpencli(platform: string): string {
   const site = PLATFORM_TO_OPENCLI[String(platform || '').trim().toLowerCase()];
   if (!site) badRequest(`不支持的社媒平台: ${platform}`);
@@ -685,6 +696,9 @@ export class SocialBrowserService {
       status === 'published' ||
       status === 'success' ||
       status === 'ok' ||
+      status === 'dry-run' ||
+      status === 'dry_run' ||
+      status === 'dryrun' ||
       Boolean(url && status !== 'failed' && status !== 'error');
     return { success, status: status || undefined, url, postId };
   }
@@ -700,10 +714,13 @@ export class SocialBrowserService {
       images?: string[];
       videos?: string[];
       onLine?: (line: string) => void;
+      /** 调试模式：传 opencli --dry-run，不真实发帖 */
+      dryRun?: boolean;
     },
   ): Promise<{
     ok: boolean;
     cancelled: boolean;
+    dryRun?: boolean;
     url?: string | null;
     postId?: string | null;
     status?: string;
@@ -715,6 +732,7 @@ export class SocialBrowserService {
     const binding = this.requireBinding(groupId, platform);
     const trackKey = this.opencliAuthKey(groupId, platform);
     this.opencliCancelKeys.delete(trackKey);
+    const dryRun = Boolean(opts.dryRun);
     try {
       const cdp = await this.ensureProfileCdp(binding.profileId!, { cancelKey: trackKey });
       const site = mapPlatformToOpencli(platform);
@@ -725,7 +743,15 @@ export class SocialBrowserService {
       const videos = (opts.videos || []).map((p) => String(p || '').trim()).filter(Boolean);
       if (images.length) args.push('--images', images.join(','));
       if (videos.length) args.push('--videos', videos.join(','));
+      if (dryRun) args.push('--dry-run');
       args.push('--format', 'json');
+
+      const mainJs = resolveOpencliMain();
+      const cmdLine = formatSpawnCommand(process.execPath, [mainJs, ...args]);
+      // 发布审计日志首行：完整执行命令
+      opts.onLine?.(`$ ${cmdLine}`);
+      this.logger.log(`opencli publish ${platform}: ${cmdLine}`);
+      if (dryRun) opts.onLine?.('[调试模式] 使用 dry-run，不会真实发帖');
 
       const onLine = opts.onLine;
       let stdoutSplitter: { feed: (c: string) => void; flush: () => void } | undefined;
@@ -753,6 +779,7 @@ export class SocialBrowserService {
         return {
           ok: false,
           cancelled: true,
+          dryRun,
           error: '已取消',
           stdout: result.stdout,
           stderr: result.stderr,
@@ -760,13 +787,15 @@ export class SocialBrowserService {
       }
 
       const parsed = this.parseOpencliPublishResult(result.stdout);
-      if (parsed.success) {
+      // dry-run：解析成功，或进程 exit 0，均视为发布成功
+      if (parsed.success || (dryRun && result.ok)) {
         return {
           ok: true,
           cancelled: false,
+          dryRun,
           url: parsed.url,
           postId: parsed.postId,
-          status: parsed.status,
+          status: parsed.status || (dryRun ? 'dry-run' : undefined),
           stdout: result.stdout,
           stderr: result.stderr,
         };
@@ -778,6 +807,7 @@ export class SocialBrowserService {
       return {
         ok: false,
         cancelled: false,
+        dryRun,
         url: parsed.url,
         postId: parsed.postId,
         status: parsed.status,

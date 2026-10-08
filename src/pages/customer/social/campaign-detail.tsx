@@ -237,6 +237,7 @@ function PromptCard({
     contentStatus === "generating" || Boolean(isLinkedContentRunning);
   const contentDone = contentStatus === "completed" || Boolean(generated);
   const contentFailed = contentStatus === "failed";
+  // 按计划发布时间完整时分秒：一到点即「已过期」（无 24h 宽限，与自动生成一致）
   const { showUpcomingGenerate, showExpiredGenerate } = (() => {
     if (contentStatus !== "pending" || !prompt.scheduledAt) {
       return { showUpcomingGenerate: false, showExpiredGenerate: false };
@@ -246,7 +247,7 @@ function PromptCard({
       return { showUpcomingGenerate: false, showExpiredGenerate: false };
     }
     const nowMs = Date.now();
-    if (nowMs > scheduledMs) {
+    if (nowMs >= scheduledMs) {
       return { showUpcomingGenerate: false, showExpiredGenerate: true };
     }
     if (nowMs >= scheduledMs - 3 * 24 * 60 * 60 * 1000) {

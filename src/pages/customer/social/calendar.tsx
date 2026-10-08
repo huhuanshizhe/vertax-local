@@ -27,7 +27,27 @@ import { Switch } from "@/components/ui/switch";
 import { isAutoPublishExpired } from "@/lib/timezone";
 import { toast } from "sonner";
 
-type ViewMode = "week" | "month" | "campaigns";
+type ViewMode = "week" | "month" | "campaigns" | "upcoming" | "publishing";
+
+const CALENDAR_VIEW_MODES: ViewMode[] = ["week", "month", "campaigns"];
+const LIST_VIEW_MODES: ViewMode[] = ["upcoming", "publishing"];
+const ALL_VIEW_MODES: ViewMode[] = [...CALENDAR_VIEW_MODES, ...LIST_VIEW_MODES];
+
+function isCalendarViewMode(m: ViewMode): boolean {
+  return m === "week" || m === "month" || m === "campaigns";
+}
+
+function isListViewMode(m: ViewMode): boolean {
+  return m === "upcoming" || m === "publishing";
+}
+
+const VIEW_MODE_LABELS: Record<ViewMode, string> = {
+  week: "周视图",
+  month: "月视图",
+  campaigns: "活动视图",
+  upcoming: "今日计划",
+  publishing: "正在发布",
+};
 
 const WEEKDAY_LABELS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 const HOUR_LABELS = Array.from({ length: 24 }, (_, i) => `${String(i).padStart(2, "0")}:00`);
@@ -269,6 +289,118 @@ function PostCard({ post, navigate, onPreview }: { post: GeneratedContent; navig
         <span className="shrink-0 rounded bg-slate-100 px-1 text-[8px] font-medium text-slate-500">已过期</span>
       )}
     </button>
+  );
+}
+
+function formatListSchedule(iso: string | null | undefined): string {
+  if (!iso) return "未排期";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "未排期";
+  return `${d.getMonth() + 1}/${d.getDate()} ${formatTime(d)}`;
+}
+
+function compareByScheduledAt(a: GeneratedContent, b: GeneratedContent): number {
+  const ta = effectivePostDate(a) ? new Date(effectivePostDate(a)!).getTime() : Number.POSITIVE_INFINITY;
+  const tb = effectivePostDate(b) ? new Date(effectivePostDate(b)!).getTime() : Number.POSITIVE_INFINITY;
+  return ta - tb;
+}
+
+/** 列表 tab 大号帖子行：视觉贴近格子内 PostCard，放大更易读 */
+function PostListItem({
+  post,
+  campaignName,
+  onPreview,
+}: {
+  post: GeneratedContent;
+  campaignName?: string | null;
+  onPreview: () => void;
+}) {
+  const typeInfo = CONTENT_TYPE_LABELS[post.contentType] || CONTENT_TYPE_LABELS.image_post;
+  const ps = getPublishStatus(post);
+  const expired = isAutoPublishExpired({
+    publishStatus: post.publishStatus,
+    scheduledAt: post.scheduledAt,
+  });
+  const title = truncateText(post.title || post.textContent, 160) || "未命名";
+  return (
+    <button
+      type="button"
+      onClick={onPreview}
+      className={`group flex w-full items-start gap-3 rounded-xl border border-[#E8E0D0]/80 px-4 py-3.5 text-left transition-colors hover:border-[#D4AF37]/45 hover:bg-[#FFFCF5] cursor-pointer ${
+        ps ? `${ps.border} ${ps.bg}` : "bg-white"
+      }`}
+      title={title}
+    >
+      <span className={`mt-0.5 shrink-0 rounded-md p-1.5 ${typeInfo.bgColor}`}>
+        {post.contentType === "video_post" ? (
+          <Video size={16} className="text-rose-600" />
+        ) : (
+          <FileText size={16} className="text-blue-600" />
+        )}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          {ps && <span className={`h-2 w-2 shrink-0 rounded-full ${ps.dot}`} />}
+          <span className={`rounded px-1.5 py-0.5 text-xs font-medium ${typeInfo.bgColor} ${typeInfo.color}`}>
+            {typeInfo.label}
+          </span>
+          <span className="text-sm font-semibold tabular-nums text-[#0B1B2B]">
+            {formatListSchedule(post.scheduledAt)}
+          </span>
+          {post.publishStatus === "publishing" && (
+            <span className="rounded bg-[#FEF3C7] px-1.5 py-0.5 text-xs font-medium text-[#D97706]">发布中</span>
+          )}
+          {expired && (
+            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-500">已过期</span>
+          )}
+        </div>
+        <p className="mt-1.5 line-clamp-2 text-sm font-medium leading-snug text-[#0B1B2B]">{title}</p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {campaignName && (
+            <span className="truncate text-xs text-slate-500">{campaignName}</span>
+          )}
+          {Array.isArray(post.platforms) && post.platforms.length > 0 && (
+            <PlatformIconRow platforms={post.platforms} size={14} gap={4} />
+          )}
+        </div>
+      </div>
+    </button>
+  );
+}
+
+interface PostListViewProps {
+  posts: GeneratedContent[];
+  campaigns: SocialCampaign[];
+  emptyText: string;
+  onPreview: (post: GeneratedContent) => void;
+}
+
+function PostListView({ posts, campaigns, emptyText, onPreview }: PostListViewProps) {
+  const nameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of campaigns) map.set(c.id, c.name);
+    return map;
+  }, [campaigns]);
+
+  if (posts.length === 0) {
+    return (
+      <div className="flex min-h-[220px] items-center justify-center rounded-xl border border-dashed border-[#E8E0D0] bg-[#FCFAF7] px-6 py-10">
+        <p className="text-sm text-slate-400">{emptyText}</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2.5">
+      {posts.map((post) => (
+        <PostListItem
+          key={post.id}
+          post={post}
+          campaignName={post.campaignId ? nameById.get(post.campaignId) : null}
+          onPreview={() => onPreview(post)}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -524,7 +656,7 @@ export default function SocialCalendarPage() {
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
     const saved = sessionStorage.getItem(VIEW_MODE_KEY);
     // 默认「活动视图」：营销日历主场景是活动排期，不是帖子周视图
-    return (saved === "week" || saved === "month" || saved === "campaigns") ? saved : "campaigns";
+    return ALL_VIEW_MODES.includes(saved as ViewMode) ? (saved as ViewMode) : "campaigns";
   });
   const [currentDate, setCurrentDate] = useState(new Date());
   const [isLoading, setIsLoading] = useState(true);
@@ -589,6 +721,14 @@ export default function SocialCalendarPage() {
       if (viewMode === "week") {
         start = new Date(weekDays[0]);
         end = new Date(weekDays[6]);
+        end.setHours(23, 59, 59, 999);
+      } else if (isListViewMode(viewMode)) {
+        // 列表 tab：拉近 30 天窗，保证活动名与「发布中」跨日帖都能拿到；列表再按规则过滤
+        start = new Date();
+        start.setDate(start.getDate() - 30);
+        start.setHours(0, 0, 0, 0);
+        end = new Date();
+        end.setDate(end.getDate() + 1);
         end.setHours(23, 59, 59, 999);
       } else {
         start = new Date(monthDays[0]);
@@ -659,11 +799,6 @@ export default function SocialCalendarPage() {
   };
   const navigateToday = () => setCurrentDate(new Date());
 
-  const getCampaignColor = (campaignId: string): string => {
-    const idx = calendarData.campaigns.findIndex((c) => c.id === campaignId);
-    return CAMPAIGN_COLORS[idx % CAMPAIGN_COLORS.length];
-  };
-
   const getPostsForDay = (day: Date): GeneratedContent[] =>
     calendarData.generatedContents.filter((p) => {
       const d = effectivePostDate(p);
@@ -675,15 +810,39 @@ export default function SocialCalendarPage() {
 
   const now = new Date();
   const currentHour = now.getHours();
-  const currentMinute = now.getMinutes();
+
+  const todayKey = dayKey(now);
+
+  const upcomingPosts = useMemo(() => {
+    const today = new Date();
+    return calendarData.generatedContents
+      .filter((p) => {
+        if (p.publishStatus === "publishing") return false;
+        const d = effectivePostDate(p);
+        return d && isSameDay(new Date(d), today);
+      })
+      .sort(compareByScheduledAt);
+  }, [calendarData.generatedContents, todayKey]);
+
+  const publishingPosts = useMemo(() => {
+    return calendarData.generatedContents
+      .filter((p) => p.publishStatus === "publishing")
+      .sort(compareByScheduledAt);
+  }, [calendarData.generatedContents]);
 
   const pageTitle = useMemo(() => {
+    if (viewMode === "upcoming") {
+      return `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日 · 今日排期`;
+    }
+    if (viewMode === "publishing") {
+      return publishingPosts.length > 0 ? `${publishingPosts.length} 条发布中` : "暂无发布中的帖子";
+    }
     if (viewMode === "week") {
       const end = new Date(weekDays[6]);
       return `${formatShortDate(weekDays[0])} – ${formatShortDate(end)} ${end.getFullYear()}`;
     }
     return `${currentDate.getFullYear()}年 ${currentDate.getMonth() + 1}月`;
-  }, [viewMode, weekDays, currentDate]);
+  }, [viewMode, weekDays, currentDate, todayKey, publishingPosts.length]);
 
   if (isLoading) {
     return (
@@ -721,16 +880,32 @@ export default function SocialCalendarPage() {
               </label>
             </div>
           )}
-          <div className="flex rounded-lg border border-[#E8E0D0] bg-[#FCFAF7] p-0.5 text-xs font-medium text-slate-500">
-            {(["week", "month", "campaigns"] as ViewMode[]).map((m) => (
-              <button
-                key={m}
-                onClick={() => setViewMode(m)}
-                className={`rounded-md px-3 py-1.5 transition-colors ${viewMode === m ? "bg-[#0B1B2B] text-white" : "hover:text-slate-700"}`}
-              >
-                {m === "week" ? "周视图" : m === "month" ? "月视图" : "活动视图"}
-              </button>
-            ))}
+          <div className="flex items-center gap-2">
+            <div className="flex rounded-lg border border-[#E8E0D0] bg-[#FCFAF7] p-0.5 text-xs font-medium text-slate-500">
+              {CALENDAR_VIEW_MODES.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setViewMode(m)}
+                  className={`rounded-md px-3 py-1.5 transition-colors ${viewMode === m ? "bg-[#0B1B2B] text-white" : "hover:text-slate-700"}`}
+                >
+                  {VIEW_MODE_LABELS[m]}
+                </button>
+              ))}
+            </div>
+            <div className="h-5 w-px bg-[#E8E0D0]" aria-hidden />
+            <div className="flex rounded-lg border border-[#E8E0D0] bg-[#FCFAF7] p-0.5 text-xs font-medium text-slate-500">
+              {LIST_VIEW_MODES.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setViewMode(m)}
+                  className={`rounded-md px-3 py-1.5 transition-colors ${viewMode === m ? "bg-[#0B1B2B] text-white" : "hover:text-slate-700"}`}
+                >
+                  {VIEW_MODE_LABELS[m]}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>
@@ -749,15 +924,35 @@ export default function SocialCalendarPage() {
       )}
 
       <section className="rounded-2xl border border-[#E8E0D0] bg-white p-4">
-        <div className="flex items-center justify-center gap-2">
-          <button onClick={navigatePrev} className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E8E0D0] bg-[#FCFAF7] text-slate-600 hover:border-[#D4AF37]/35 hover:text-[#8B6A1C]">
-            <ChevronLeft size={16} />
-          </button>
-          <button onClick={navigateToday} className="rounded-lg border border-[#E8E0D0] bg-white px-3 py-1.5 text-sm font-medium text-slate-600 hover:bg-[#FCFAF7]">今天</button>
-          <button onClick={navigateNext} className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E8E0D0] bg-[#FCFAF7] text-slate-600 hover:border-[#D4AF37]/35 hover:text-[#8B6A1C]">
-            <ChevronRight size={16} />
-          </button>
-        </div>
+        {isCalendarViewMode(viewMode) && (
+          <div className="flex items-center justify-center gap-2">
+            <button onClick={navigatePrev} className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E8E0D0] bg-[#FCFAF7] text-slate-600 hover:border-[#D4AF37]/35 hover:text-[#8B6A1C]">
+              <ChevronLeft size={16} />
+            </button>
+            <button onClick={navigateToday} className="rounded-lg border border-[#E8E0D0] bg-white px-3 py-1.5 text-sm font-medium text-slate-600 hover:bg-[#FCFAF7]">今天</button>
+            <button onClick={navigateNext} className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E8E0D0] bg-[#FCFAF7] text-slate-600 hover:border-[#D4AF37]/35 hover:text-[#8B6A1C]">
+              <ChevronRight size={16} />
+            </button>
+          </div>
+        )}
+
+        {viewMode === "upcoming" && (
+          <PostListView
+            posts={upcomingPosts}
+            campaigns={calendarData.campaigns}
+            emptyText="今天没有计划中的帖子"
+            onPreview={(p) => void handleOpenPostPreview(p)}
+          />
+        )}
+
+        {viewMode === "publishing" && (
+          <PostListView
+            posts={publishingPosts}
+            campaigns={calendarData.campaigns}
+            emptyText="当前没有正在发布的帖子"
+            onPreview={(p) => void handleOpenPostPreview(p)}
+          />
+        )}
 
         {viewMode === "week" && (
           <div className="mt-5 overflow-x-auto">

@@ -59,9 +59,12 @@ export function formatDateInAppTimeZone(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
+/** 与后端一致：按计划发布时间完整时分秒起算，宽限 24 小时 */
+const SCHEDULE_GRACE_MS = 24 * 60 * 60 * 1000;
+
 /**
- * 自动发布过期：仍未发布，且计划发布日早于今天（APP_TIMEZONE 自然日）。
- * 与后端 scanDueBrowserPublish「仅当天排期可入队」对齐，仅用于前端展示。
+ * 自动发布过期：仍未发布，且已超过计划发布时间 24 小时（完整时分秒）。
+ * 仅用于前端展示；自动入队同样用该窗口过滤。
  */
 export function isAutoPublishExpired(opts: {
   publishStatus?: string | null;
@@ -73,5 +76,5 @@ export function isAutoPublishExpired(opts: {
   const scheduled = new Date(opts.scheduledAt);
   if (!Number.isFinite(scheduled.getTime())) return false;
   const now = opts.now ?? new Date();
-  return formatDateInAppTimeZone(scheduled) < formatDateInAppTimeZone(now);
+  return now.getTime() >= scheduled.getTime() + SCHEDULE_GRACE_MS;
 }
