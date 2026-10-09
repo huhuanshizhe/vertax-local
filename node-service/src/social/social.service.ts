@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { and, asc, desc, eq, gte, inArray, isNull, lte, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lte, ne, or } from 'drizzle-orm';
 import { AppSettingsService } from '../app-settings/app-settings.service.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -458,6 +458,145 @@ export class SocialService {
           : q.all();
 
     return rows.map((c) => this.mapCampaign(c));
+  }
+
+  /**
+   * 正在生成：有文案/内容生成中任务的活动列表（按最近生成更新时间倒序）。
+   */
+  listGeneratingCampaigns() {
+    const db = getDb();
+    const fromGc = db
+      .select({
+        campaignId: schema.generatedContent.campaignId,
+        updatedAt: schema.generatedContent.updatedAt,
+      })
+      .from(schema.generatedContent)
+      .where(eq(schema.generatedContent.status, 'generating'))
+      .all();
+
+    const fromPrompt = db
+      .select({
+        campaignId: schema.contentPrompt.campaignId,
+        updatedAt: schema.contentPrompt.updatedAt,
+      })
+      .from(schema.contentPrompt)
+      .where(
+        or(
+          eq(schema.contentPrompt.status, 'generating'),
+          eq(schema.contentPrompt.status, 'processing'),
+          eq(schema.contentPrompt.contentStatus, 'generating'),
+        ),
+      )
+      .all();
+
+    const stats = new Map<string, { count: number; latestAt: string }>();
+    for (const row of [...fromGc, ...fromPrompt]) {
+      const id = String(row.campaignId || '').trim();
+      if (!id) continue;
+      const prev = stats.get(id);
+      const updatedAt = String(row.updatedAt || '');
+      if (!prev) {
+        stats.set(id, { count: 1, latestAt: updatedAt });
+      } else {
+        prev.count += 1;
+        if (updatedAt && updatedAt > prev.latestAt) prev.latestAt = updatedAt;
+      }
+    }
+
+    const ids = [...stats.keys()];
+    if (ids.length === 0) return [];
+
+    const rows = db
+      .select()
+      .from(schema.socialCampaign)
+      .where(and(inArray(schema.socialCampaign.id, ids), isNull(schema.socialCampaign.deletedAt)))
+      .all();
+
+    return rows
+      .map((c) => {
+        const s = stats.get(c.id);
+        return {
+          ...this.mapCampaign(c),
+          generatingCount: s?.count ?? 0,
+          generatingUpdatedAt: s?.latestAt || c.updatedAt,
+        };
+      })
+      .sort((a, b) => String(b.generatingUpdatedAt || '').localeCompare(String(a.generatingUpdatedAt || '')));
+  }
+
+  /** 帖子最近一次发布执行完成时刻（平台 finishedAt 最大值，否则 publishedAt）。 */
+  private latestPublishExecMs(row: typeof schema.generatedContent.$inferSelect): number | null {
+    const results = parsePublishResults(row.publishResults);
+    let maxMs: number | null = null;
+    for (const r of results) {
+      if (r.status !== 'success' && r.status !== 'failed' && r.status !== 'skipped') continue;
+      const ms = toEpochMs(r.finishedAt);
+      if (ms != null && (maxMs === null || ms > maxMs)) maxMs = ms;
+    }
+    if (maxMs == null) maxMs = toEpochMs(row.publishedAt);
+    return maxMs;
+  }
+
+  /**
+   * 最新发布：近 3 小时内完成过发布执行的活动（按最近执行时间倒序）。
+   */
+  listRecentPublishedCampaigns() {
+    const RECENT_PUBLISH_WINDOW_MS = 3 * 60 * 60 * 1000;
+    const nowMs = Date.now();
+    const t0 = nowMs - RECENT_PUBLISH_WINDOW_MS;
+    const cutoffIso = new Date(t0).toISOString();
+
+    const db = getDb();
+    const gcRows = db
+      .select()
+      .from(schema.generatedContent)
+      .where(
+        and(
+          inArray(schema.generatedContent.publishStatus, ['published', 'partial_failed', 'failed']),
+          gte(schema.generatedContent.updatedAt, cutoffIso),
+        ),
+      )
+      .all();
+
+    const stats = new Map<string, { count: number; latestMs: number }>();
+    for (const row of gcRows) {
+      const execMs = this.latestPublishExecMs(row);
+      if (execMs == null || execMs < t0 || execMs > nowMs) continue;
+      const id = String(row.campaignId || '').trim();
+      if (!id) continue;
+      const prev = stats.get(id);
+      if (!prev) {
+        stats.set(id, { count: 1, latestMs: execMs });
+      } else {
+        prev.count += 1;
+        if (execMs > prev.latestMs) prev.latestMs = execMs;
+      }
+    }
+
+    const ids = [...stats.keys()];
+    if (ids.length === 0) return [];
+
+    const rows = db
+      .select()
+      .from(schema.socialCampaign)
+      .where(and(inArray(schema.socialCampaign.id, ids), isNull(schema.socialCampaign.deletedAt)))
+      .all();
+
+    return rows
+      .map((c) => {
+        const s = stats.get(c.id);
+        const latestMs = s?.latestMs ?? 0;
+        return {
+          ...this.mapCampaign(c),
+          recentPublishCount: s?.count ?? 0,
+          recentPublishedAt: latestMs > 0 ? new Date(latestMs).toISOString() : null,
+        };
+      })
+      .sort((a, b) => {
+        const ta = toEpochMs(a.recentPublishedAt) ?? 0;
+        const tb = toEpochMs(b.recentPublishedAt) ?? 0;
+        return tb - ta;
+      });
   }
 
   aiGenerateCampaignName(body: Record<string, unknown>) {
@@ -2047,24 +2186,9 @@ export class SocialService {
     const reviewStatus = row.reviewStatus === 'rejected' ? row.reviewStatus : 'approved';
     if (row.reviewStatus === 'rejected') badRequest('内容已拒绝，无法发布');
 
-    // 保留往轮其他社媒的状态/日志；仅重置本轮选中平台（内存 + 落盘日志一并清空）
+    // 入队时不清理本轮勾选平台的上次状态/日志；等 worker 真正跑到该平台再清
     const prevResults = parsePublishResults(row.publishResults);
     const thisRoundSet = new Set(platformsThisRound);
-    const kept = prevResults.filter((r) => !thisRoundSet.has(r.platform));
-    const resetThisRound: PlatformPublishRecord[] = platformsThisRound.map((platform) => {
-      clearPlatformPublishLog(gcId, platform);
-      return {
-        platform,
-        status: 'pending' as const,
-        lines: [],
-        error: null,
-        url: null,
-        postId: null,
-        startedAt: null,
-        finishedAt: null,
-      };
-    });
-    const publishResults = [...kept, ...resetThisRound];
 
     // platforms 字段取并集，避免本轮少选把历史平台从帖子配置里抹掉
     const platformsUnion = normalizePlatforms([
@@ -2080,16 +2204,38 @@ export class SocialService {
         platforms: toJson(platformsUnion),
         reviewStatus,
         publishStatus: 'publishing',
-        publishResults: toJson(publishResults),
         updatedAt: now,
       })
       .where(eq(schema.generatedContent.id, gcId))
       .run();
 
+    const markThisRoundFailed = (error: string): PlatformPublishRecord[] => {
+      const next = prevResults.map((r) =>
+        thisRoundSet.has(r.platform)
+          ? { ...r, status: 'failed' as const, error, finishedAt: nowIso() }
+          : r,
+      );
+      for (const platform of platformsThisRound) {
+        if (!next.some((r) => r.platform === platform)) {
+          next.push({
+            platform,
+            status: 'failed',
+            lines: [],
+            error,
+            url: null,
+            postId: null,
+            startedAt: null,
+            finishedAt: nowIso(),
+          });
+        }
+      }
+      return next;
+    };
+
     try {
       const job = await this.jobs.enqueue(
         JOB_NAMES.SOCIAL_PUBLISH,
-        { generatedContentId: gcId },
+        { generatedContentId: gcId, platforms: platformsThisRound },
         {
           jobId: `social-publish-${gcId}`,
           attempts: 1,
@@ -2098,11 +2244,7 @@ export class SocialService {
         },
       );
       if (!job?.id || String(job.id).startsWith('noop-')) {
-        const failed = publishResults.map((r) =>
-          thisRoundSet.has(r.platform)
-            ? { ...r, status: 'failed' as const, error: '任务队列未就绪', finishedAt: nowIso() }
-            : r,
-        );
+        const failed = markThisRoundFailed('任务队列未就绪');
         const summary = this.summarizePublishStatus(failed);
         this.writePublishResults(gcId, failed, {
           publishStatus: summary.publishStatus,
@@ -2117,16 +2259,7 @@ export class SocialService {
         .run();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const failed = publishResults.map((r) =>
-        thisRoundSet.has(r.platform)
-          ? {
-              ...r,
-              status: 'failed' as const,
-              error: `入队失败: ${msg}`.slice(0, 500),
-              finishedAt: nowIso(),
-            }
-          : r,
-      );
+      const failed = markThisRoundFailed(`入队失败: ${msg}`.slice(0, 500));
       const summary = this.summarizePublishStatus(failed);
       this.writePublishResults(gcId, failed, {
         publishStatus: summary.publishStatus,
@@ -2140,8 +2273,9 @@ export class SocialService {
 
   /**
    * Worker 执行体：顺序 opencli publish，进度写入 publishResults，finally 退出 publishing。
+   * 某平台真正开跑时才清空该平台上次状态与落盘日志。
    */
-  async executeBrowserPublish(gcId: string) {
+  async executeBrowserPublish(gcId: string, platforms?: string[]) {
     const row = getDb().select().from(schema.generatedContent).where(eq(schema.generatedContent.id, gcId)).get();
     if (!row) {
       this.logger.warn(`executeBrowserPublish: gc ${gcId} missing`);
@@ -2153,18 +2287,16 @@ export class SocialService {
     }
 
     let results = parsePublishResults(row.publishResults);
-    if (results.length === 0) {
-      results = normalizePlatforms(row.platforms).map((platform) => ({
-        platform,
-        status: 'pending' as const,
-        lines: [],
-        error: null,
-        url: null,
-        postId: null,
-        startedAt: null,
-        finishedAt: null,
-      }));
-    }
+    const fromJob = normalizePlatforms(platforms);
+    const fromPending = results
+      .filter((r) => r.status === 'pending' || r.status === 'running')
+      .map((r) => r.platform);
+    const targets = fromJob.length
+      ? fromJob
+      : fromPending.length
+        ? normalizePlatforms(fromPending)
+        : normalizePlatforms(row.platforms);
+    const targetSet = new Set(targets);
 
     const accountGroupId = String(row.accountGroupId || '').trim();
     const text = buildPublishContentText(row.title, row.textContent);
@@ -2190,51 +2322,78 @@ export class SocialService {
       }
     };
 
+    const failTargets = (error: string) => {
+      const next = results.map((r) =>
+        targetSet.has(r.platform)
+          ? {
+              ...r,
+              status: 'failed' as const,
+              error: r.error || error,
+              finishedAt: nowIso(),
+            }
+          : r,
+      );
+      for (const platform of targets) {
+        if (!next.some((r) => r.platform === platform)) {
+          next.push({
+            platform,
+            status: 'failed',
+            lines: [],
+            error,
+            url: null,
+            postId: null,
+            startedAt: null,
+            finishedAt: nowIso(),
+          });
+        }
+      }
+      results = next;
+    };
+
     try {
       if (!accountGroupId) {
-        results = results.map((r) =>
-          r.status === 'pending' || r.status === 'running'
-            ? {
-                ...r,
-                status: 'failed' as const,
-                error: r.error || '缺少账号分组',
-                finishedAt: nowIso(),
-              }
-            : r,
-        );
+        failTargets('缺少账号分组');
         for (const rec of results) {
-          if (rec.status === 'failed') this.persistPlatformPublishLog(gcId, rec);
+          if (targetSet.has(rec.platform) && rec.status === 'failed') {
+            this.persistPlatformPublishLog(gcId, rec);
+          }
         }
       } else if (!text.trim()) {
-        results = results.map((r) =>
-          r.status === 'pending' || r.status === 'running'
-            ? {
-                ...r,
-                status: 'failed' as const,
-                error: r.error || '正文为空，无法发布',
-                finishedAt: nowIso(),
-              }
-            : r,
-        );
+        failTargets('正文为空，无法发布');
         for (const rec of results) {
-          if (rec.status === 'failed') this.persistPlatformPublishLog(gcId, rec);
+          if (targetSet.has(rec.platform) && rec.status === 'failed') {
+            this.persistPlatformPublishLog(gcId, rec);
+          }
         }
       } else {
         let publishedInThisRun = 0;
-        for (let i = 0; i < results.length; i++) {
-          const rec = results[i]!;
-          if (rec.status === 'success' || rec.status === 'failed' || rec.status === 'skipped') continue;
-
+        for (const platform of targets) {
           // 立即发布 / 重新发布 / job：相邻社媒之间同步间隔 5 秒
           if (publishedInThisRun > 0) {
             await sleepMs(PUBLISH_PLATFORM_GAP_MS);
           }
           publishedInThisRun += 1;
 
-          const platform = rec.platform;
+          // 真正轮到该平台：清空上次状态与落盘日志，再标为 running
+          clearPlatformPublishLog(gcId, platform);
           const startedAt = nowIso();
-          results[i] = { ...rec, status: 'running', startedAt, error: null };
+          const blank: PlatformPublishRecord = {
+            platform,
+            status: 'running',
+            lines: [],
+            error: null,
+            url: null,
+            postId: null,
+            startedAt,
+            finishedAt: null,
+          };
+          const idxExisting = results.findIndex((r) => r.platform === platform);
+          if (idxExisting >= 0) results[idxExisting] = blank;
+          else results.push(blank);
           this.writePublishResults(gcId, results);
+
+          const i = results.findIndex((r) => r.platform === platform);
+          if (i < 0) continue;
 
           const needsImages = platform === 'instagram';
           const needsVideos = platform === 'tiktok' || platform === 'youtube';
@@ -2324,14 +2483,14 @@ export class SocialService {
       const msg = err instanceof Error ? err.message : String(err);
       this.logger.error(`executeBrowserPublish ${gcId}: ${msg}`);
       results = results.map((r) =>
-        r.status === 'pending' || r.status === 'running'
+        targetSet.has(r.platform) && (r.status === 'pending' || r.status === 'running')
           ? { ...r, status: 'failed', error: r.error || msg.slice(0, 800), finishedAt: nowIso() }
           : r,
       );
     } finally {
-      // 仍 running/pending 的收尾为 failed，避免卡在 publishing
+      // 本轮仍 running/pending 的收尾为 failed，避免卡在 publishing；未本轮的平台保持原状
       results = results.map((r) =>
-        r.status === 'pending' || r.status === 'running'
+        targetSet.has(r.platform) && (r.status === 'pending' || r.status === 'running')
           ? { ...r, status: 'failed', error: r.error || '发布中断', finishedAt: nowIso() }
           : r,
       );
@@ -2347,7 +2506,10 @@ export class SocialService {
         publishedAt,
       });
       for (const rec of results) {
-        if (rec.status === 'success' || rec.status === 'failed' || rec.status === 'skipped') {
+        if (
+          targetSet.has(rec.platform) &&
+          (rec.status === 'success' || rec.status === 'failed' || rec.status === 'skipped')
+        ) {
           this.persistPlatformPublishLog(gcId, rec);
         }
       }

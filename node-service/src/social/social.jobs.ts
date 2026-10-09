@@ -22,6 +22,9 @@ export function registerSocialJobs(processor: JobProcessor, social: SocialServic
   processor.register(JOB_NAMES.SOCIAL_PUBLISH, async (job: Job) => {
     const generatedContentId = String(job.data.generatedContentId || '');
     if (!generatedContentId) return { skipped: true };
-    return social.executeBrowserPublish(generatedContentId);
+    const platforms = Array.isArray(job.data.platforms)
+      ? job.data.platforms.map((p: unknown) => String(p || '').trim()).filter(Boolean)
+      : undefined;
+    return social.executeBrowserPublish(generatedContentId, platforms);
   });
 }

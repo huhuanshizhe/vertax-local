@@ -970,6 +970,26 @@ export function getCalendar(start: Date, end: Date): Promise<CalendarData> {
   return requestSocial<CalendarData>(`calendar?${params.toString()}`);
 }
 
+export type GeneratingCampaign = SocialCampaign & {
+  generatingCount?: number;
+  generatingUpdatedAt?: string;
+};
+
+/** 营销日历「正在生成」：有生成中任务的活动 */
+export function getGeneratingCampaigns(): Promise<GeneratingCampaign[]> {
+  return requestSocial<GeneratingCampaign[]>('calendar/generating-campaigns');
+}
+
+export type RecentPublishedCampaign = SocialCampaign & {
+  recentPublishCount?: number;
+  recentPublishedAt?: string | null;
+};
+
+/** 营销日历「最新发布」：近 3 小时内完成过发布执行的活动 */
+export function getRecentPublishedCampaigns(): Promise<RecentPublishedCampaign[]> {
+  return requestSocial<RecentPublishedCampaign[]>('calendar/recent-published-campaigns');
+}
+
 export type SocialAutomationSettings = {
   autoGenerateEnabled: boolean;
   autoPublishEnabled: boolean;

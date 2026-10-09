@@ -600,6 +600,18 @@ export class SocialController {
     return this.service.calendar(start, end);
   }
 
+  /** 正在生成内容的活动列表（营销日历「正在生成」tab） */
+  @Get('/calendar/generating-campaigns')
+  generatingCampaigns() {
+    return this.service.listGeneratingCampaigns();
+  }
+
+  /** 近 3 小时内完成发布的活动（营销日历「最新发布」tab） */
+  @Get('/calendar/recent-published-campaigns')
+  recentPublishedCampaigns() {
+    return this.service.listRecentPublishedCampaigns();
+  }
+
   @Get('/automation-settings')
   getAutomationSettings() {
     return this.service.getSocialAutomationSettings();
