@@ -269,11 +269,20 @@ export class KbService {
     const db = getDb();
     const groups = db.select().from(schema.kbGroups).orderBy(desc(schema.kbGroups.updatedAt)).all();
     return groups.map((g) => {
-      const docs = db.select().from(schema.kbDocuments).where(eq(schema.kbDocuments.groupId, g.id)).all();
+      const docs = db
+        .select()
+        .from(schema.kbDocuments)
+        .where(eq(schema.kbDocuments.groupId, g.id))
+        .orderBy(desc(schema.kbDocuments.createdAt))
+        .all();
       const dup = docs.filter((d) => d.isDuplicateUpload).length;
+      const rep = docs[0];
       return mapGroup(g, {
         duplicate_count: dup,
-        representative_document_id: docs[0]?.id ?? null,
+        representative_document_id: rep?.id ?? null,
+        representative_file_name: rep?.fileName ?? null,
+        representative_mime_type: rep?.mimeType ?? null,
+        representative_file_size: rep?.fileSize ?? null,
       });
     });
   }

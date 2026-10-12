@@ -18,9 +18,7 @@ export class GrowthController {
 
   @Get('/topics/sync-status/stream')
   syncStream(@Query('profileKey') profileKey: string, @Res() res: Response) {
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.write(this.service.syncStatusStream(profileKey));
-    res.end();
+    this.service.streamSyncStatus(profileKey, res);
   }
 
   @Put('/topics')

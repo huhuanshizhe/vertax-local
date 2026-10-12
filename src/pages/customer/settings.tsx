@@ -564,7 +564,7 @@ export default function TaskSettingsPage() {
                         <h2 className="text-base font-semibold text-[#111827]">{group.label}</h2>
                         <p className="mt-1 text-sm leading-6 text-[#6B7280]">{group.description}</p>
                         <div className="mt-3 flex flex-wrap gap-1.5">
-                          {group.task_names.map((name) => (
+                          {(group.task_names ?? []).map((name) => (
                             <span
                               key={name}
                               className="rounded-md border border-[#E8E0D0] bg-[#FCFAF7] px-2 py-0.5 font-mono text-[11px] text-[#6B7280]"
@@ -574,7 +574,7 @@ export default function TaskSettingsPage() {
                           ))}
                         </div>
                         <p className="mt-2 text-[11px] text-[#9CA3AF]">
-                          队列：{group.queues.join(", ") || "无"}
+                          队列：{(group.queues ?? []).join(", ") || "无"}
                           {group.key === "discovery" ? " · 关闭后仍可手动发现" : ""}
                         </p>
                       </div>

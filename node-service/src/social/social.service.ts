@@ -20,7 +20,7 @@ import {
   resolve as pathResolve,
 } from 'node:path';
 import { badRequest, notFound } from '../common/errors.js';
-import { nowIso, parseAppDate, parseJson, toJson } from '../common/json.js';
+import { nowIso, parseAppDate, parseJson, toJson, wallDateYmd } from '../common/json.js';
 import { generateImage, generateVideo, videoPromptDurationSec } from '../common/media-gen.js';
 import { requireOwnerUserId } from '../common/owner.js';
 import { getUploadRootDir, getWorkspaceDir } from '../common/paths.js';
@@ -94,16 +94,49 @@ function normalizeHttpUrl(raw: string): string {
   }
 }
 
-/** Python `_random_daytime_seconds`：在跨度内加权分布，偏向白天。 */
-function randomDaytimeSeconds(timeRangeSec: number, index: number, total: number): number {
-  let seed = (index * 31 + total) >>> 0;
+/**
+ * 在 [0, timeRangeSec) 内为第 index 条提示词挑计划时间（秒偏移）。
+ * 均匀开槽 + 抖动；若提供 rangeStartMs，白天偏向按 APP_TIMEZONE 墙钟 08:00–21:00
+ *（与 range 求交），避免「从现在起算」时仍按午夜相对偏移落到过去/凌晨。
+ */
+function randomDaytimeSeconds(
+  timeRangeSec: number,
+  index: number,
+  total: number,
+  rangeStartMs?: number,
+): number {
+  if (!(timeRangeSec > 0)) return 0;
+  let seed = (index * 31 + total * 17 + 0x9e3779b9) >>> 0;
   const next = () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return seed / 0x100000000;
   };
-  const base = (timeRangeSec / Math.max(total, 1)) * index;
-  const offset = (next() * 2 - 1) * 12 * 3600;
-  return Math.max(0, Math.min(base + offset, timeRangeSec));
+  const n = Math.max(total, 1);
+  const slot = timeRangeSec / n;
+  // 槽内随机，避免 index=0 时 base 恒为 0
+  let t = slot * index + next() * slot;
+  t += (next() * 2 - 1) * Math.min(slot * 0.35, 12 * 3600);
+  t = ((t % timeRangeSec) + timeRangeSec) % timeRangeSec;
+
+  if (rangeStartMs != null && Number.isFinite(rangeStartMs) && timeRangeSec >= 60) {
+    const endAbs = rangeStartMs + timeRangeSec * 1000;
+    const candidateMs = rangeStartMs + t * 1000;
+    const ymd = wallDateYmd(new Date(candidateMs));
+    const dayMidnight = parseAppDate(`${ymd}T00:00:00`);
+    if (dayMidnight) {
+      const dayDaytimeStart = dayMidnight.getTime() + 8 * 3600 * 1000;
+      const dayDaytimeEnd = dayMidnight.getTime() + 21 * 3600 * 1000;
+      const winLo = Math.max(rangeStartMs, dayDaytimeStart);
+      const winHi = Math.min(endAbs, dayDaytimeEnd);
+      if (winHi > winLo) {
+        t = (winLo + next() * (winHi - winLo) - rangeStartMs) / 1000;
+      }
+    }
+  } else if (t < 60) {
+    // 短活动仍避开精确起点
+    t = Math.min(timeRangeSec - 1, 60 + next() * Math.max(timeRangeSec - 60, 1));
+  }
+  return Math.max(0, Math.min(t, Math.max(timeRangeSec - 1e-3, 0)));
 }
 
 function normalizeContentVolume(
@@ -122,9 +155,30 @@ function normalizeContentVolume(
 }
 
 /**
+ * 随机计划发布时间窗口起点：max(活动开始, 现在)。
+ * 活动开始日选今天时，从当前时刻起算，避免生成「今天但已过去」的时间。
+ */
+function scheduleRangeStartMs(
+  startDate: string | null | undefined,
+  nowMs = Date.now(),
+): number | null {
+  const start = parseAppDate(startDate)?.getTime();
+  if (start == null || !Number.isFinite(start)) return nowMs;
+  return Math.max(start, nowMs);
+}
+
+/** 排期窗口终点：结束日历日 23:59:59.999（与活动状态「结束日当天仍有效」一致）。 */
+function scheduleRangeEndMs(endDate: string | null | undefined): number | null {
+  const end = parseAppDate(endDate);
+  if (!end) return null;
+  const ymd = wallDateYmd(end);
+  return parseAppDate(`${ymd}T23:59:59.999`)?.getTime() ?? end.getTime();
+}
+
+/**
  * 手动添加提示词的随机发布时间：
- * - 默认在活动 start～end 之间
- * - 若当前时间已晚于 start，则在 now～end 之间
+ * - 默认在活动 start～end（结束日含整天）之间
+ * - 若当前时间已晚于 start（含开始日为今天），则在 now～end 之间
  * - 无有效窗口（已结束等）→ null
  */
 function randomScheduledAtInCampaignRange(
@@ -132,12 +186,13 @@ function randomScheduledAtInCampaignRange(
   endDate: string | null | undefined,
   nowMs = Date.now(),
 ): string | null {
-  const startMs = startDate ? Date.parse(String(startDate)) : NaN;
-  const endMs = endDate ? Date.parse(String(endDate)) : NaN;
-  if (!Number.isFinite(endMs)) return null;
-  const rangeStart = Number.isFinite(startMs) ? Math.max(startMs, nowMs) : nowMs;
-  if (endMs <= rangeStart) return null;
-  return new Date(rangeStart + Math.random() * (endMs - rangeStart)).toISOString();
+  const endMs = scheduleRangeEndMs(endDate);
+  if (endMs == null || !Number.isFinite(endMs)) return null;
+  const rangeStart = scheduleRangeStartMs(startDate, nowMs);
+  if (rangeStart == null || endMs <= rangeStart) return null;
+  const timeRangeSec = (endMs - rangeStart) / 1000;
+  const offsetSec = randomDaytimeSeconds(timeRangeSec, 0, 1, rangeStart);
+  return new Date(rangeStart + offsetSec * 1000).toISOString();
 }
 
 /** Parse assorted stored datetime strings into epoch ms; invalid → null. */
@@ -336,18 +391,43 @@ function guessAssetCategory(mimeType: string, fileName: string): string {
   return 'other';
 }
 
-/** Public base for Asset.publicUrl (dev BACKEND_URL / prod PORT). */
+/**
+ * 媒体 publicUrl 的 origin。
+ * 生产（Nest ServeStatic 同源 :3375）：空串 → 相对 `/api/...`，勿用 .env 里开发态 :18900。
+ * 开发：NEXT_PUBLIC_BACKEND_URL / BACKEND_URL，默认 :18900。
+ */
 function getApiPublicBaseUrl(): string {
-  const configured = (process.env.NEXT_PUBLIC_BACKEND_URL || '').trim().replace(/\/$/, '');
-  if (configured) return configured;
   const isProd = process.env.NODE_ENV === 'production';
-  const port = process.env.BACKEND_PORT || process.env.PORT || (isProd ? '3375' : '18900');
+  if (isProd) return '';
+  const configured = (
+    process.env.NEXT_PUBLIC_BACKEND_URL ||
+    process.env.BACKEND_URL ||
+    ''
+  )
+    .trim()
+    .replace(/\/$/, '');
+  if (configured) return configured;
+  const port = process.env.BACKEND_PORT || process.env.PORT || '18900';
   return `http://127.0.0.1:${port}`;
 }
 
 function createSocialAssetPublicUrl(assetId: string, fileName: string): string {
   const base = basename(String(fileName || '').trim()) || 'file';
-  return `${getApiPublicBaseUrl()}/api/social/assets/${encodeURIComponent(assetId)}/${encodeURIComponent(base)}`;
+  const path = `/api/social/assets/${encodeURIComponent(assetId)}/${encodeURIComponent(base)}`;
+  const origin = getApiPublicBaseUrl();
+  return origin ? `${origin}${path}` : path;
+}
+
+/** 读库时把误写成 :18900 的绝对地址改成相对路径，生产同源可直接展示。 */
+function normalizeStoredMediaUrl(url: string | null | undefined): string | null {
+  const raw = String(url || '').trim();
+  if (!raw) return null;
+  const m = raw.match(/^(https?:\/\/[^/?#]+)?(\/api\/social\/assets\/[^?#]+)/i);
+  if (!m?.[2]) return raw;
+  const path = m[2];
+  if (process.env.NODE_ENV === 'production') return path;
+  const origin = getApiPublicBaseUrl();
+  return origin ? `${origin}${path}` : path;
 }
 
 /** Absolute path, or relative to workspace (agent output). */
@@ -460,25 +540,56 @@ export class SocialService {
     return rows.map((c) => this.mapCampaign(c));
   }
 
+  /** 尚未成稿的提示词 → 日历/列表用的伪帖（与 calendar 合成规则一致）。 */
+  private mapPromptAsCalendarPost(p: typeof schema.contentPrompt.$inferSelect) {
+    return {
+      id: `prompt:${p.id}`,
+      campaignId: p.campaignId,
+      promptId: p.id,
+      contentType: p.contentType,
+      status: p.generated ? 'completed' : p.status === 'failed' ? 'failed' : 'generating',
+      reviewStatus: 'pending' as const,
+      title: null,
+      textContent: p.textPrompt,
+      imageUrl: null,
+      videoUrl: null,
+      scheduledAt: p.scheduledAt,
+      platforms: normalizePlatforms(p.platforms),
+      taskId: p.taskId,
+      error: p.error,
+      publishStatus: 'unpublished' as const,
+      publishedAt: null,
+      publishResults: [] as ReturnType<typeof parsePublishResults>,
+      createdAt: p.createdAt,
+      updatedAt: p.updatedAt,
+      durationSec: p.durationSec,
+    };
+  }
+
+  private campaignsByIds(ids: string[]) {
+    const unique = [...new Set(ids.map((id) => String(id || '').trim()).filter(Boolean))];
+    if (unique.length === 0) return [];
+    return getDb()
+      .select()
+      .from(schema.socialCampaign)
+      .where(and(inArray(schema.socialCampaign.id, unique), isNull(schema.socialCampaign.deletedAt)))
+      .all()
+      .map((c) => this.mapCampaign(c));
+  }
+
   /**
-   * 正在生成：有文案/内容生成中任务的活动列表（按最近生成更新时间倒序）。
+   * 正在生成：生成中的帖子（含尚未落成稿的提示词伪帖），按更新时间倒序。
    */
-  listGeneratingCampaigns() {
+  listGeneratingPosts() {
     const db = getDb();
-    const fromGc = db
-      .select({
-        campaignId: schema.generatedContent.campaignId,
-        updatedAt: schema.generatedContent.updatedAt,
-      })
+    const gcRows = db
+      .select()
       .from(schema.generatedContent)
       .where(eq(schema.generatedContent.status, 'generating'))
       .all();
 
-    const fromPrompt = db
-      .select({
-        campaignId: schema.contentPrompt.campaignId,
-        updatedAt: schema.contentPrompt.updatedAt,
-      })
+    const promptRows = db
+      .select()
       .from(schema.contentPrompt)
       .where(
         or(
@@ -489,39 +600,29 @@ export class SocialService {
       )
       .all();
 
-    const stats = new Map<string, { count: number; latestAt: string }>();
-    for (const row of [...fromGc, ...fromPrompt]) {
-      const id = String(row.campaignId || '').trim();
-      if (!id) continue;
-      const prev = stats.get(id);
-      const updatedAt = String(row.updatedAt || '');
-      if (!prev) {
-        stats.set(id, { count: 1, latestAt: updatedAt });
-      } else {
-        prev.count += 1;
-        if (updatedAt && updatedAt > prev.latestAt) prev.latestAt = updatedAt;
-      }
-    }
+    const promptIds = promptRows.map((p) => p.id);
+    const linkedPromptIds =
+      promptIds.length > 0
+        ? new Set(
+            db
+              .select({ promptId: schema.generatedContent.promptId })
+              .from(schema.generatedContent)
+              .where(inArray(schema.generatedContent.promptId, promptIds))
+              .all()
+              .map((r) => r.promptId)
+              .filter((id): id is string => Boolean(id)),
+          )
+        : new Set<string>();
 
-    const ids = [...stats.keys()];
-    if (ids.length === 0) return [];
+    const generatedContents = [
+      ...gcRows.map((g) => this.mapGeneratedRow(g)),
+      ...promptRows
+        .filter((p) => !linkedPromptIds.has(p.id))
+        .map((p) => this.mapPromptAsCalendarPost(p)),
+    ].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
 
-    const rows = db
-      .select()
-      .from(schema.socialCampaign)
-      .where(and(inArray(schema.socialCampaign.id, ids), isNull(schema.socialCampaign.deletedAt)))
-      .all();
-
-    return rows
-      .map((c) => {
-        const s = stats.get(c.id);
-        return {
-          ...this.mapCampaign(c),
-          generatingCount: s?.count ?? 0,
-          generatingUpdatedAt: s?.latestAt || c.updatedAt,
-        };
-      })
-      .sort((a, b) => String(b.generatingUpdatedAt || '').localeCompare(String(a.generatingUpdatedAt || '')));
+    const campaigns = this.campaignsByIds(generatedContents.map((g) => g.campaignId));
+    return { campaigns, generatedContents };
   }
 
   /** 帖子最近一次发布执行完成时刻（平台 finishedAt 最大值，否则 publishedAt）。 */
@@ -538,9 +639,9 @@ export class SocialService {
   }
 
   /**
-   * 最新发布：近 3 小时内完成过发布执行的活动（按最近执行时间倒序）。
+   * 最新发布：近 3 小时内完成过发布执行的帖子（按最近执行时间倒序）。
    */
-  listRecentPublishedCampaigns() {
+  listRecentPublishedPosts() {
     const RECENT_PUBLISH_WINDOW_MS = 3 * 60 * 60 * 1000;
     const nowMs = Date.now();
     const t0 = nowMs - RECENT_PUBLISH_WINDOW_MS;
@@ -558,45 +659,17 @@ export class SocialService {
       )
       .all();
 
-    const stats = new Map<string, { count: number; latestMs: number }>();
+    const scored: Array<{ row: (typeof gcRows)[number]; execMs: number }> = [];
     for (const row of gcRows) {
       const execMs = this.latestPublishExecMs(row);
       if (execMs == null || execMs < t0 || execMs > nowMs) continue;
-      const id = String(row.campaignId || '').trim();
-      if (!id) continue;
-      const prev = stats.get(id);
-      if (!prev) {
-        stats.set(id, { count: 1, latestMs: execMs });
-      } else {
-        prev.count += 1;
-        if (execMs > prev.latestMs) prev.latestMs = execMs;
-      }
+      scored.push({ row, execMs });
     }
+    scored.sort((a, b) => b.execMs - a.execMs);
 
-    const ids = [...stats.keys()];
-    if (ids.length === 0) return [];
-
-    const rows = db
-      .select()
-      .from(schema.socialCampaign)
-      .where(and(inArray(schema.socialCampaign.id, ids), isNull(schema.socialCampaign.deletedAt)))
-      .all();
-
-    return rows
-      .map((c) => {
-        const s = stats.get(c.id);
-        const latestMs = s?.latestMs ?? 0;
-        return {
-          ...this.mapCampaign(c),
-          recentPublishCount: s?.count ?? 0,
-          recentPublishedAt: latestMs > 0 ? new Date(latestMs).toISOString() : null,
-        };
-      })
-      .sort((a, b) => {
-        const ta = toEpochMs(a.recentPublishedAt) ?? 0;
-        const tb = toEpochMs(b.recentPublishedAt) ?? 0;
-        return tb - ta;
-      });
+    const generatedContents = scored.map(({ row }) => this.mapGeneratedRow(row));
+    const campaigns = this.campaignsByIds(generatedContents.map((g) => g.campaignId));
+    return { campaigns, generatedContents };
   }
 
   aiGenerateCampaignName(body: Record<string, unknown>) {
@@ -695,10 +768,22 @@ export class SocialService {
     startDate: string | null,
     endDate: string | null,
   ) {
-    const startMs = startDate ? Date.parse(startDate) : NaN;
-    const endMs = endDate ? Date.parse(endDate) : NaN;
-    const hasDates = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs;
-    const timeRangeSec = hasDates ? (endMs - startMs) / 1000 : 0;
+    const startMs = parseAppDate(startDate)?.getTime();
+    const endMs = scheduleRangeEndMs(endDate);
+    const nowMs = Date.now();
+    const hasDates =
+      startMs != null &&
+      endMs != null &&
+      Number.isFinite(startMs) &&
+      Number.isFinite(endMs) &&
+      endMs >= startMs;
+    // 开始日为今天（或已过开始时刻）时从现在起算，避免随机到今天已过去的时间
+    const rangeStartMs = hasDates ? Math.max(startMs!, nowMs) : NaN;
+    const timeRangeSec =
+      hasDates && Number.isFinite(rangeStartMs) && endMs! > rangeStartMs
+        ? (endMs! - rangeStartMs) / 1000
+        : 0;
+    const totalPrompts = contentVolume.reduce((sum, it) => sum + it.count, 0);
     const now = nowIso();
     const promptIds: string[] = [];
     let globalIndex = 0;
@@ -708,8 +793,13 @@ export class SocialService {
         const promptId = randomUUID();
         let scheduledAt: string | null = null;
         if (hasDates && timeRangeSec > 0) {
-          const offsetSec = randomDaytimeSeconds(timeRangeSec, globalIndex, item.count);
-          scheduledAt = new Date(startMs + offsetSec * 1000).toISOString();
+          const offsetSec = randomDaytimeSeconds(
+            timeRangeSec,
+            globalIndex,
+            totalPrompts,
+            rangeStartMs,
+          );
+          scheduledAt = new Date(rangeStartMs + offsetSec * 1000).toISOString();
         }
         getDb()
           .insert(schema.contentPrompt)
@@ -1175,6 +1265,8 @@ export class SocialService {
   private mapGeneratedRow(g: typeof schema.generatedContent.$inferSelect) {
     return {
       ...g,
+      imageUrl: normalizeStoredMediaUrl(g.imageUrl),
+      videoUrl: normalizeStoredMediaUrl(g.videoUrl),
       platforms: normalizePlatforms(g.platforms),
       publishResults: parsePublishResults(g.publishResults),
     };
@@ -2592,28 +2684,7 @@ export class SocialService {
       // 尚未有成稿的排期提示词也出现在日历上（前端只消费 generatedContents）
       ...promptRows
         .filter((p) => p.scheduledAt && !coveredPromptIds.has(p.id))
-        .map((p) => ({
-          id: `prompt:${p.id}`,
-          campaignId: p.campaignId,
-          promptId: p.id,
-          contentType: p.contentType,
-          status: p.generated ? 'completed' : p.status === 'failed' ? 'failed' : 'generating',
-          reviewStatus: 'pending',
-          title: null,
-          textContent: p.textPrompt,
-          imageUrl: null,
-          videoUrl: null,
-          scheduledAt: p.scheduledAt,
-          platforms: normalizePlatforms(p.platforms),
-          taskId: p.taskId,
-          error: p.error,
-          publishStatus: 'unpublished',
-          publishedAt: null,
-          publishResults: [],
-          createdAt: p.createdAt,
-          updatedAt: p.updatedAt,
-          durationSec: p.durationSec,
-        })),
+        .map((p) => this.mapPromptAsCalendarPost(p)),
     ].sort((a, b) => String(a.scheduledAt || '').localeCompare(String(b.scheduledAt || '')));
 
     return { campaigns, generatedContents };

@@ -122,6 +122,8 @@ mustExist(
   "deployed reflect-metadata (prod node_modules)",
 );
 mustExist(path.join(nodeApp, "node_modules", "ioredis"), "deployed ioredis");
+// agent/rag-subagent、tools 直接 import zod；漏声明会导致生产 ERR_MODULE_NOT_FOUND
+mustExist(path.join(nodeApp, "node_modules", "zod"), "deployed zod");
 mustExist(path.join(nodeApp, "dist", "main.js"), "deployed dist/main.js");
 mustExist(path.join(nodeApp, "dist", "worker.js"), "deployed dist/worker.js");
 mustExist(path.join(nodeApp, "drizzle", "meta", "_journal.json"), "deployed drizzle");

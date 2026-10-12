@@ -10,6 +10,10 @@ allowBuilds:
   msgpackr-extract: true
   '@woosau/opencli': true
 
+confirmModulesPurge: false
+# assemble 的 deploy --prod 会把 workspace 记成 production；勿在 pnpm run 时自动再卸 devDeps（Vite 等）
+verifyDepsBeforeRun: false
+
 minimumReleaseAgeExclude:
   - '@woosau/fingerprint-browser-control'
   - '@woosau/opencli'

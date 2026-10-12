@@ -344,18 +344,24 @@ function buildTopLevelItems(
   }
 
   for (const group of groups) {
-    const isSingleUploadSelection = group.groupType === 'upload_selection' && group.sourceCount <= 1 && !!group.id;
+    // 「上传资料」单文件：只展示文件卡片，不展示「单文件」组卡片
+    // （勿依赖 representativeFileName：列表接口常不回填该字段，否则会组+文件双卡片）
+    const isSingleUploadSelection =
+      group.groupType === 'upload_selection' && group.sourceCount <= 1;
 
-    if (isSingleUploadSelection && group.representativeFileName) {
+    if (isSingleUploadSelection) {
       const document = docsByGroupId.get(group.id)?.[0] || null;
       if (document) {
         items.push({ kind: 'asset', asset: mapKbDocumentToAsset(document) });
         consumedDocIds.add(document.id);
-        continue;
       }
+      continue;
     }
 
     items.push({ kind: 'group', group });
+    for (const document of docsByGroupId.get(group.id) || []) {
+      consumedDocIds.add(document.id);
+    }
   }
 
   for (const document of documents) {
@@ -364,12 +370,8 @@ function buildTopLevelItems(
     }
 
     const linkedGroup = document.group_id ? groupsById.get(document.group_id) : undefined;
-    const belongsToMultiGroup = !!linkedGroup && linkedGroup.sourceCount > 1;
-    if (belongsToMultiGroup) {
-      continue;
-    }
-
-    if (linkedGroup?.groupType === 'web_import') {
+    if (linkedGroup) {
+      // 已有组卡片覆盖的文档不再散落成文件卡片
       continue;
     }
 

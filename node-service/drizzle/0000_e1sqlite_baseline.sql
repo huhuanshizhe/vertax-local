@@ -1,11 +1,23 @@
 CREATE TABLE IF NOT EXISTS "Asset" (
     id TEXT PRIMARY KEY NOT NULL,
-    title TEXT,
+    "uploadedById" TEXT NOT NULL,
+    "folderId" TEXT,
+    title TEXT NOT NULL,
+    description TEXT,
+    "storageKey" TEXT NOT NULL,
+    "mimeType" TEXT NOT NULL,
+    "fileSize" INTEGER NOT NULL,
+    extension TEXT NOT NULL,
+    "fileCategory" TEXT NOT NULL,
+    purpose TEXT NOT NULL DEFAULT '[]',
+    tags TEXT NOT NULL DEFAULT '[]',
+    "originalName" TEXT NOT NULL,
     metadata TEXT NOT NULL DEFAULT '{}',
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "deletedAt" DATETIME
-);
+    status TEXT NOT NULL DEFAULT 'active',
+    "createdAt" TEXT NOT NULL,
+    "updatedAt" TEXT NOT NULL,
+    "deletedAt" TEXT
+  );
 --> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "CampaignResource" (
 	id VARCHAR NOT NULL, 
@@ -42,7 +54,7 @@ CREATE TABLE IF NOT EXISTS "ContentPrompt" (
 	error TEXT, 
 	generated BOOLEAN DEFAULT 'false' NOT NULL, 
 	"createdAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
-	"updatedAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
+	"updatedAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, "contentStatus" text DEFAULT 'pending' NOT NULL, 
 	PRIMARY KEY (id), 
 	FOREIGN KEY("campaignId") REFERENCES "SocialCampaign" (id) ON DELETE CASCADE
 );
@@ -81,7 +93,7 @@ CREATE TABLE IF NOT EXISTS "GeneratedContent" (
 	"publishStatus" VARCHAR DEFAULT 'unpublished' NOT NULL, 
 	"publishedAt" DATETIME, 
 	"createdAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
-	"updatedAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
+	"updatedAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, "accountGroupId" text, "publishResults" text, 
 	PRIMARY KEY (id), 
 	FOREIGN KEY("campaignId") REFERENCES "SocialCampaign" (id) ON DELETE CASCADE, 
 	FOREIGN KEY("promptId") REFERENCES "ContentPrompt" (id) ON DELETE SET NULL
@@ -225,6 +237,27 @@ CREATE TABLE IF NOT EXISTS "SocialAccount" (
 	CONSTRAINT "SocialAccount_platform_accountId_key" UNIQUE (platform, "accountId")
 );
 --> statement-breakpoint
+CREATE TABLE IF NOT EXISTS "SocialAccountGroup" (
+	"id" text PRIMARY KEY NOT NULL,
+	"name" text NOT NULL,
+	"createdAt" text NOT NULL,
+	"updatedAt" text NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS "SocialBrowserBinding" (
+	"id" text PRIMARY KEY NOT NULL,
+	"groupId" text NOT NULL,
+	"platform" text NOT NULL,
+	"profileId" text,
+	"profileName" text,
+	"connected" integer DEFAULT false NOT NULL,
+	"accountName" text,
+	"accountMeta" text DEFAULT '{}' NOT NULL,
+	"lastCheckedAt" text,
+	"createdAt" text NOT NULL,
+	"updatedAt" text NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE IF NOT EXISTS "SocialCampaign" (
 	id VARCHAR NOT NULL, 
 	"authorId" VARCHAR NOT NULL, 
@@ -244,7 +277,7 @@ CREATE TABLE IF NOT EXISTS "SocialCampaign" (
 	"useSourceFiles" BOOLEAN DEFAULT 'false' NOT NULL, 
 	"useMediaFiles" BOOLEAN DEFAULT 'false' NOT NULL, 
 	"useBrandProfile" BOOLEAN DEFAULT 'false' NOT NULL, 
-	"coverImage" TEXT, 
+	"coverImage" TEXT, "accountGroupId" text, 
 	PRIMARY KEY (id), 
 	FOREIGN KEY("strategyId") REFERENCES "MarketingStrategy" (id) ON DELETE SET NULL
 );
@@ -704,10 +737,12 @@ CREATE TABLE IF NOT EXISTS task_settings (
 	discovery_info_enabled BOOLEAN DEFAULT 'false' NOT NULL, 
 	kb_enabled BOOLEAN DEFAULT 'true' NOT NULL, 
 	growth_enabled BOOLEAN DEFAULT 'true' NOT NULL, 
-	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, "social_auto_generate_enabled" integer DEFAULT 1 NOT NULL, "social_auto_publish_enabled" integer DEFAULT 1 NOT NULL, 
 	PRIMARY KEY (id), 
 	CONSTRAINT ck_task_settings_singleton CHECK (id = 1)
 );
+--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS "SocialBrowserBinding_group_platform" ON "SocialBrowserBinding" ("groupId","platform");
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "ix_CampaignResource_campaignId" ON "CampaignResource" ("campaignId");
 --> statement-breakpoint

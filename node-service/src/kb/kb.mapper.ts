@@ -41,7 +41,16 @@ export function mapDocument(row: DocRow) {
   };
 }
 
-export function mapGroup(row: GroupRow, extra?: { duplicate_count?: number; representative_document_id?: string | null }) {
+export function mapGroup(
+  row: GroupRow,
+  extra?: {
+    duplicate_count?: number;
+    representative_document_id?: string | null;
+    representative_file_name?: string | null;
+    representative_mime_type?: string | null;
+    representative_file_size?: number | null;
+  },
+) {
   return {
     id: row.id,
     group_type: row.groupType,
@@ -59,6 +68,9 @@ export function mapGroup(row: GroupRow, extra?: { duplicate_count?: number; repr
     updated_at: row.updatedAt,
     duplicate_count: extra?.duplicate_count ?? 0,
     representative_document_id: extra?.representative_document_id ?? null,
+    representative_file_name: extra?.representative_file_name ?? null,
+    representative_mime_type: extra?.representative_mime_type ?? null,
+    representative_file_size: extra?.representative_file_size ?? null,
   };
 }
 

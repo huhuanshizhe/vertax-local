@@ -1,6 +1,6 @@
 import { integer, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
-/** Drizzle schema mapped to Alembic e1 baseline tables. Migrations: drizzle/*.sql */
+/** Drizzle schema ↔ SQLite. Baseline: drizzle/0000_e1sqlite_baseline.sql (+ seed 0001). */
 
 export const clientLoginUser = sqliteTable('client_login_user', {
   id: integer('id').primaryKey(),

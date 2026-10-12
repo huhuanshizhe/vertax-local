@@ -1,27 +1,26 @@
--- Schema dump from: F:\data\dev\ai\lianchuan\vertax-new\vertax-local-new\data\vertax.db
--- Tables: 54
+-- Schema dump from: F:\data\local\vertax\resources\data\vertax.db
+-- Generated: 2026-10-09T08:41:38.267Z
 
 CREATE TABLE "Asset" (
-	id VARCHAR NOT NULL, 
-	"uploadedById" VARCHAR NOT NULL, 
-	"folderId" VARCHAR, 
-	title VARCHAR NOT NULL, 
-	description TEXT, 
-	"storageKey" VARCHAR NOT NULL, 
-	"mimeType" VARCHAR NOT NULL, 
-	"fileSize" INTEGER NOT NULL, 
-	extension VARCHAR NOT NULL, 
-	"fileCategory" VARCHAR NOT NULL, 
-	purpose JSON DEFAULT '{}' NOT NULL, 
-	tags JSON DEFAULT '{}' NOT NULL, 
-	"originalName" VARCHAR NOT NULL, 
-	metadata JSON DEFAULT '{}' NOT NULL, 
-	status VARCHAR DEFAULT 'uploading' NOT NULL, 
-	"createdAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
-	"updatedAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
-	"deletedAt" DATETIME, 
-	PRIMARY KEY (id)
-);
+    id TEXT PRIMARY KEY NOT NULL,
+    "uploadedById" TEXT NOT NULL,
+    "folderId" TEXT,
+    title TEXT NOT NULL,
+    description TEXT,
+    "storageKey" TEXT NOT NULL,
+    "mimeType" TEXT NOT NULL,
+    "fileSize" INTEGER NOT NULL,
+    extension TEXT NOT NULL,
+    "fileCategory" TEXT NOT NULL,
+    purpose TEXT NOT NULL DEFAULT '[]',
+    tags TEXT NOT NULL DEFAULT '[]',
+    "originalName" TEXT NOT NULL,
+    metadata TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'active',
+    "createdAt" TEXT NOT NULL,
+    "updatedAt" TEXT NOT NULL,
+    "deletedAt" TEXT
+  );
 
 CREATE TABLE "CampaignResource" (
 	id VARCHAR NOT NULL, 
@@ -35,13 +34,13 @@ CREATE TABLE "CampaignResource" (
 );
 
 CREATE TABLE "ContentCategory" (
-            id TEXT PRIMARY KEY NOT NULL,
-            name TEXT NOT NULL,
-            slug TEXT NOT NULL,
-            "order" INTEGER NOT NULL DEFAULT 0,
-            "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    "order" INTEGER NOT NULL DEFAULT 0,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 
 CREATE TABLE "ContentPrompt" (
 	id VARCHAR NOT NULL, 
@@ -51,32 +50,33 @@ CREATE TABLE "ContentPrompt" (
 	"textPrompt" TEXT, 
 	"imagePrompt" TEXT, 
 	"videoPrompt" TEXT, 
+	"durationSec" INTEGER, 
 	"scheduledAt" DATETIME, 
-	platforms JSON DEFAULT '{}' NOT NULL, 
+	platforms TEXT DEFAULT '{}' NOT NULL, 
 	"taskId" VARCHAR, 
 	error TEXT, 
 	generated BOOLEAN DEFAULT 'false' NOT NULL, 
 	"createdAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
-	"updatedAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, "durationSec" INTEGER, 
+	"updatedAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, "contentStatus" text DEFAULT 'pending' NOT NULL, 
 	PRIMARY KEY (id), 
 	FOREIGN KEY("campaignId") REFERENCES "SocialCampaign" (id) ON DELETE CASCADE
 );
 
 CREATE TABLE "Evidence" (
-            id TEXT PRIMARY KEY NOT NULL,
-            title TEXT NOT NULL,
-            content TEXT NOT NULL,
-            type TEXT NOT NULL,
-            "sourceLocator" TEXT NOT NULL DEFAULT '{}',
-            "chunkId" TEXT,
-            "assetId" TEXT,
-            tags TEXT NOT NULL DEFAULT '[]',
-            status TEXT NOT NULL DEFAULT 'active',
-            metadata TEXT NOT NULL DEFAULT '{}',
-            "createdById" TEXT,
-            "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
+    id TEXT PRIMARY KEY NOT NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    type TEXT NOT NULL,
+    "sourceLocator" TEXT NOT NULL DEFAULT '{}',
+    "chunkId" TEXT,
+    "assetId" TEXT,
+    tags TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'active',
+    metadata TEXT NOT NULL DEFAULT '{}',
+    "createdById" TEXT,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 
 CREATE TABLE "GeneratedContent" (
 	id VARCHAR NOT NULL, 
@@ -90,13 +90,13 @@ CREATE TABLE "GeneratedContent" (
 	"imageUrl" TEXT, 
 	"videoUrl" TEXT, 
 	"scheduledAt" DATETIME, 
-	platforms JSON DEFAULT '{}' NOT NULL, 
+	platforms TEXT DEFAULT '{}' NOT NULL, 
 	"taskId" VARCHAR, 
 	error TEXT, 
 	"publishStatus" VARCHAR DEFAULT 'unpublished' NOT NULL, 
 	"publishedAt" DATETIME, 
 	"createdAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
-	"updatedAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
+	"updatedAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, "accountGroupId" text, "publishResults" text, 
 	PRIMARY KEY (id), 
 	FOREIGN KEY("campaignId") REFERENCES "SocialCampaign" (id) ON DELETE CASCADE, 
 	FOREIGN KEY("promptId") REFERENCES "ContentPrompt" (id) ON DELETE SET NULL
@@ -137,7 +137,7 @@ CREATE TABLE "MediaResource" (
 	title VARCHAR, 
 	description TEXT, 
 	"thumbnailUrl" TEXT, 
-	metadata JSON DEFAULT '{}' NOT NULL, 
+	metadata TEXT DEFAULT '{}' NOT NULL, 
 	status VARCHAR DEFAULT 'active' NOT NULL, 
 	"createdAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	"updatedAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
@@ -157,13 +157,13 @@ CREATE TABLE "ProspectCompany" (
 	industry VARCHAR, 
 	"companySize" VARCHAR, 
 	description TEXT, 
-	"matchReasons" JSON, 
+	"matchReasons" TEXT, 
 	"approachAngle" TEXT, 
 	"enrichmentStatus" VARCHAR, 
 	"lastEnrichedAt" DATETIME, 
-	"outreachArtifacts" JSON, 
+	"outreachArtifacts" TEXT, 
 	tier VARCHAR, 
-	tags JSON NOT NULL, 
+	tags TEXT NOT NULL, 
 	"sourceType" VARCHAR, 
 	"sourceCandidateId" VARCHAR, 
 	"sourceUrl" TEXT, 
@@ -199,22 +199,29 @@ CREATE TABLE "ProspectContact" (
 );
 
 CREATE TABLE "Role" (
-            id TEXT PRIMARY KEY NOT NULL,
-            name TEXT NOT NULL,
-            permissions TEXT NOT NULL DEFAULT '[]',
-            "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    permissions TEXT NOT NULL DEFAULT '[]',
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 
 CREATE TABLE "SeoContent" (
-	id VARCHAR NOT NULL, 
-	title VARCHAR NOT NULL, 
-	excerpt TEXT, 
-	content TEXT NOT NULL, 
-	status VARCHAR NOT NULL, 
-	"updatedAt" DATETIME NOT NULL, 
-	"deletedAt" DATETIME, 
-	PRIMARY KEY (id)
+    id TEXT PRIMARY KEY NOT NULL,
+    "categoryId" TEXT,
+    "authorId" TEXT,
+    title TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    "metaTitle" TEXT,
+    "metaDescription" TEXT,
+    keywords TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'draft',
+    "aiMetadata" TEXT,
+    "publishedAt" DATETIME,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "deletedAt" DATETIME
 );
 
 CREATE TABLE "SocialAccount" (
@@ -225,12 +232,33 @@ CREATE TABLE "SocialAccount" (
 	"accessToken" TEXT, 
 	"refreshToken" TEXT, 
 	"expiresAt" DATETIME, 
-	metadata JSON DEFAULT '{}' NOT NULL, 
+	metadata TEXT DEFAULT '{}' NOT NULL, 
 	"isActive" BOOLEAN DEFAULT 'true' NOT NULL, 
 	"createdAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	"updatedAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	PRIMARY KEY (id), 
 	CONSTRAINT "SocialAccount_platform_accountId_key" UNIQUE (platform, "accountId")
+);
+
+CREATE TABLE "SocialAccountGroup" (
+	"id" text PRIMARY KEY NOT NULL,
+	"name" text NOT NULL,
+	"createdAt" text NOT NULL,
+	"updatedAt" text NOT NULL
+);
+
+CREATE TABLE "SocialBrowserBinding" (
+	"id" text PRIMARY KEY NOT NULL,
+	"groupId" text NOT NULL,
+	"platform" text NOT NULL,
+	"profileId" text,
+	"profileName" text,
+	"connected" integer DEFAULT false NOT NULL,
+	"accountName" text,
+	"accountMeta" text DEFAULT '{}' NOT NULL,
+	"lastCheckedAt" text,
+	"createdAt" text NOT NULL,
+	"updatedAt" text NOT NULL
 );
 
 CREATE TABLE "SocialCampaign" (
@@ -240,11 +268,11 @@ CREATE TABLE "SocialCampaign" (
 	description TEXT, 
 	status VARCHAR DEFAULT 'draft' NOT NULL, 
 	goal TEXT, 
-	platforms JSON DEFAULT '{}' NOT NULL, 
+	platforms TEXT DEFAULT '{}' NOT NULL, 
 	"platformType" VARCHAR, 
 	"startDate" DATETIME, 
 	"endDate" DATETIME, 
-	metadata JSON DEFAULT '{}' NOT NULL, 
+	metadata TEXT DEFAULT '{}' NOT NULL, 
 	"createdAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	"updatedAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	"strategyId" VARCHAR, 
@@ -252,37 +280,32 @@ CREATE TABLE "SocialCampaign" (
 	"useSourceFiles" BOOLEAN DEFAULT 'false' NOT NULL, 
 	"useMediaFiles" BOOLEAN DEFAULT 'false' NOT NULL, 
 	"useBrandProfile" BOOLEAN DEFAULT 'false' NOT NULL, 
-	"coverImage" TEXT, 
+	"coverImage" TEXT, "accountGroupId" text, 
 	PRIMARY KEY (id), 
 	FOREIGN KEY("strategyId") REFERENCES "MarketingStrategy" (id) ON DELETE SET NULL
 );
 
 CREATE TABLE "Tenant" (
-            id TEXT PRIMARY KEY NOT NULL,
-            "emailConfig" TEXT,
-            "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
+    id TEXT PRIMARY KEY NOT NULL,
+    "emailConfig" TEXT,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 
 CREATE TABLE "User" (
-            id TEXT PRIMARY KEY NOT NULL,
-            email TEXT NOT NULL,
-            name TEXT,
-            image TEXT,
-            "roleId" TEXT,
-            "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            "deletedAt" DATETIME
-        );
-
-CREATE TABLE alembic_version (
-	version_num VARCHAR(32) NOT NULL, 
-	CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)
+    id TEXT PRIMARY KEY NOT NULL,
+    email TEXT NOT NULL,
+    name TEXT,
+    image TEXT,
+    "roleId" TEXT,
+    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "deletedAt" DATETIME
 );
 
 CREATE TABLE app_config (
 	"key" VARCHAR(128) NOT NULL, 
-	value JSON NOT NULL, 
+	value TEXT NOT NULL, 
 	description TEXT, 
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	PRIMARY KEY ("key")
@@ -294,7 +317,8 @@ CREATE TABLE assistant_messages (
 	role VARCHAR NOT NULL, 
 	content TEXT NOT NULL, 
 	reasoning TEXT, 
-	created_at DATETIME NOT NULL, kind VARCHAR, 
+	kind VARCHAR, 
+	created_at DATETIME NOT NULL, 
 	PRIMARY KEY (id)
 );
 
@@ -312,14 +336,14 @@ CREATE TABLE client_license (
 	id INTEGER NOT NULL, 
 	code TEXT NOT NULL, 
 	customer_name VARCHAR(255) NOT NULL, 
-	modules JSON NOT NULL, 
+	modules TEXT NOT NULL, 
 	period VARCHAR(32) NOT NULL, 
 	monthly_leads_limit INTEGER NOT NULL, 
 	expires_at DATETIME NOT NULL, 
 	status VARCHAR(16) DEFAULT 'none' NOT NULL, 
 	activated_at DATETIME NOT NULL, 
 	updated_at DATETIME NOT NULL, 
-	payload JSON, 
+	payload TEXT, 
 	PRIMARY KEY (id), 
 	CONSTRAINT ck_client_license_singleton CHECK (id = 1)
 );
@@ -338,20 +362,20 @@ CREATE TABLE client_login_user (
 );
 
 CREATE TABLE company_profile (
-	id CHAR(32) NOT NULL, 
+	id VARCHAR(36) NOT NULL, 
 	profile_key VARCHAR(64) NOT NULL, 
 	company_name TEXT, 
 	company_intro TEXT, 
-	core_products JSON NOT NULL, 
-	tech_advantages JSON NOT NULL, 
-	scenarios JSON NOT NULL, 
-	differentiators JSON NOT NULL, 
-	target_industries JSON NOT NULL, 
-	target_regions JSON NOT NULL, 
-	buyer_personas JSON NOT NULL, 
-	pain_points JSON NOT NULL, 
-	buying_triggers JSON NOT NULL, 
-	analysis_source JSON NOT NULL, 
+	core_products TEXT NOT NULL, 
+	tech_advantages TEXT NOT NULL, 
+	scenarios TEXT NOT NULL, 
+	differentiators TEXT NOT NULL, 
+	target_industries TEXT NOT NULL, 
+	target_regions TEXT NOT NULL, 
+	buyer_personas TEXT NOT NULL, 
+	pain_points TEXT NOT NULL, 
+	buying_triggers TEXT NOT NULL, 
+	analysis_source TEXT NOT NULL, 
 	ai_model VARCHAR(128), 
 	raw_analysis TEXT, 
 	last_analyzed_at DATETIME, 
@@ -359,7 +383,7 @@ CREATE TABLE company_profile (
 	analyzing_started_at DATETIME, 
 	analyzing_error TEXT, 
 	versions_initialized BOOLEAN DEFAULT 'false' NOT NULL, 
-	current_version_id CHAR(32), 
+	current_version_id VARCHAR(36), 
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	PRIMARY KEY (id), 
@@ -367,13 +391,13 @@ CREATE TABLE company_profile (
 );
 
 CREATE TABLE company_profile_versions (
-	id CHAR(32) NOT NULL, 
-	profile_id CHAR(32) NOT NULL, 
+	id VARCHAR(36) NOT NULL, 
+	profile_id VARCHAR(36) NOT NULL, 
 	version_name VARCHAR(32) NOT NULL, 
 	status VARCHAR(32) DEFAULT 'draft' NOT NULL, 
 	source VARCHAR(32) DEFAULT 'manual' NOT NULL, 
 	change_note TEXT, 
-	content JSON NOT NULL, 
+	content TEXT NOT NULL, 
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	PRIMARY KEY (id), 
@@ -381,14 +405,14 @@ CREATE TABLE company_profile_versions (
 );
 
 CREATE TABLE content_plans (
-	id CHAR(32) NOT NULL, 
+	id VARCHAR(36) NOT NULL, 
 	title VARCHAR(512) NOT NULL, 
-	target_keywords JSON NOT NULL, 
+	target_keywords TEXT NOT NULL, 
 	intent VARCHAR(32) NOT NULL, 
 	cta TEXT, 
 	notes TEXT, 
 	target_persona_ref VARCHAR(256), 
-	evidence_ids JSON NOT NULL, 
+	evidence_ids TEXT NOT NULL, 
 	source_topic_item_id VARCHAR(128), 
 	status VARCHAR(32) NOT NULL, 
 	deleted_at DATETIME, 
@@ -398,20 +422,20 @@ CREATE TABLE content_plans (
 );
 
 CREATE TABLE growth_contents (
-	id CHAR(32) NOT NULL, 
+	id VARCHAR(36) NOT NULL, 
 	title VARCHAR(512) NOT NULL, 
 	slug VARCHAR(512), 
 	excerpt TEXT, 
 	content TEXT, 
 	meta_title VARCHAR(512), 
 	meta_description TEXT, 
-	keywords JSON NOT NULL, 
-	outline JSON, 
-	schema_json JSON, 
+	keywords TEXT NOT NULL, 
+	outline TEXT, 
+	schema_json TEXT, 
 	geo_version TEXT, 
-	ai_metadata JSON, 
-	evidence_refs JSON NOT NULL, 
-	plan_id CHAR(32), 
+	ai_metadata TEXT, 
+	evidence_refs TEXT NOT NULL, 
+	plan_id VARCHAR(36), 
 	status VARCHAR(32) NOT NULL, 
 	generated_by VARCHAR(16) NOT NULL, 
 	deleted_at DATETIME, 
@@ -422,31 +446,31 @@ CREATE TABLE growth_contents (
 );
 
 CREATE TABLE growth_topic_clusters (
-	id CHAR(32) NOT NULL, 
+	id VARCHAR(36) NOT NULL, 
 	profile_key VARCHAR(64) NOT NULL, 
-	content JSON NOT NULL, 
-	source_meta JSON, 
+	content TEXT NOT NULL, 
+	source_meta TEXT, 
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	PRIMARY KEY (id)
 );
 
 CREATE TABLE kb_chunks (
-	id CHAR(32) NOT NULL, 
-	document_id CHAR(32) NOT NULL, 
+	id VARCHAR(36) NOT NULL, 
+	document_id VARCHAR(36) NOT NULL, 
 	chunk_index INTEGER NOT NULL, 
 	content TEXT NOT NULL, 
 	token_count INTEGER, 
 	page_number INTEGER, 
-	metadata_json JSON, 
+	metadata_json TEXT, 
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	PRIMARY KEY (id), 
 	FOREIGN KEY(document_id) REFERENCES kb_documents (id) ON DELETE CASCADE
 );
 
 CREATE TABLE kb_documents (
-	id CHAR(32) NOT NULL, 
-	group_id CHAR(32), 
+	id VARCHAR(36) NOT NULL, 
+	group_id VARCHAR(36), 
 	group_type VARCHAR(32), 
 	group_hash VARCHAR(128), 
 	title VARCHAR(512) NOT NULL, 
@@ -462,11 +486,11 @@ CREATE TABLE kb_documents (
 	progress FLOAT NOT NULL, 
 	source_type VARCHAR(32) NOT NULL, 
 	source_uri TEXT, 
-	source_metadata_json JSON, 
+	source_metadata_json TEXT, 
 	source_file_path TEXT, 
 	source_file_hash VARCHAR(128), 
 	is_duplicate_upload BOOLEAN NOT NULL, 
-	duplicate_of_document_id CHAR(32), 
+	duplicate_of_document_id VARCHAR(36), 
 	content_text TEXT, 
 	summary_content TEXT, 
 	vector_namespace VARCHAR(256), 
@@ -482,41 +506,8 @@ CREATE TABLE kb_documents (
 	FOREIGN KEY(duplicate_of_document_id) REFERENCES kb_documents (id) ON DELETE SET NULL
 );
 
-CREATE TABLE kb_embeddings
-            (
-                rowid INTEGER PRIMARY KEY AUTOINCREMENT,
-                text TEXT,
-                metadata BLOB,
-                text_embedding BLOB
-            );
-
-CREATE VIRTUAL TABLE kb_embeddings_fts USING fts5(content, tokenize='trigram');
-
-CREATE TABLE 'kb_embeddings_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID;
-
-CREATE TABLE 'kb_embeddings_fts_content'(id INTEGER PRIMARY KEY, c0);
-
-CREATE TABLE 'kb_embeddings_fts_data'(id INTEGER PRIMARY KEY, block BLOB);
-
-CREATE TABLE 'kb_embeddings_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB);
-
-CREATE TABLE 'kb_embeddings_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID;
-
-CREATE VIRTUAL TABLE kb_embeddings_vec USING vec0(
-                rowid INTEGER PRIMARY KEY,
-                text_embedding float[1024]
-            );
-
-CREATE TABLE "kb_embeddings_vec_chunks"(chunk_id INTEGER PRIMARY KEY AUTOINCREMENT,size INTEGER NOT NULL,validity BLOB NOT NULL,rowids BLOB NOT NULL);
-
-CREATE TABLE "kb_embeddings_vec_info" (key text primary key, value any);
-
-CREATE TABLE "kb_embeddings_vec_rowids"(rowid INTEGER PRIMARY KEY AUTOINCREMENT,id,chunk_id INTEGER,chunk_offset INTEGER);
-
-CREATE TABLE "kb_embeddings_vec_vector_chunks00"(rowid PRIMARY KEY,vectors BLOB NOT NULL);
-
 CREATE TABLE kb_groups (
-	id CHAR(32) NOT NULL, 
+	id VARCHAR(36) NOT NULL, 
 	group_type VARCHAR(32) NOT NULL, 
 	group_hash VARCHAR(128) NOT NULL, 
 	title VARCHAR(512) NOT NULL, 
@@ -527,7 +518,7 @@ CREATE TABLE kb_groups (
 	failed_count INTEGER NOT NULL, 
 	processing_count INTEGER NOT NULL, 
 	status VARCHAR(32) NOT NULL, 
-	metadata_json JSON, 
+	metadata_json TEXT, 
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	PRIMARY KEY (id), 
@@ -535,31 +526,31 @@ CREATE TABLE kb_groups (
 );
 
 CREATE TABLE kb_summaries (
-	id CHAR(32) NOT NULL, 
-	document_id CHAR(32) NOT NULL, 
+	id VARCHAR(36) NOT NULL, 
+	document_id VARCHAR(36) NOT NULL, 
 	version INTEGER NOT NULL, 
 	summary_content TEXT NOT NULL, 
-	metadata_json JSON, 
+	metadata_json TEXT, 
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	PRIMARY KEY (id), 
 	FOREIGN KEY(document_id) REFERENCES kb_documents (id) ON DELETE CASCADE
 );
 
 CREATE TABLE kb_task_events (
-	id CHAR(32) NOT NULL, 
-	document_id CHAR(32), 
+	id VARCHAR(36) NOT NULL, 
+	document_id VARCHAR(36), 
 	stage VARCHAR(32) NOT NULL, 
 	status VARCHAR(32) NOT NULL, 
 	message TEXT, 
-	metadata_json JSON, 
+	metadata_json TEXT, 
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	PRIMARY KEY (id), 
 	FOREIGN KEY(document_id) REFERENCES kb_documents (id) ON DELETE CASCADE
 );
 
 CREATE TABLE kb_upload_sessions (
-	id CHAR(32) NOT NULL, 
-	document_id CHAR(32), 
+	id VARCHAR(36) NOT NULL, 
+	document_id VARCHAR(36), 
 	status VARCHAR(32) NOT NULL, 
 	total_chunks INTEGER NOT NULL, 
 	uploaded_chunks INTEGER NOT NULL, 
@@ -569,14 +560,14 @@ CREATE TABLE kb_upload_sessions (
 );
 
 CREATE TABLE kb_web_import_jobs (
-	id CHAR(32) NOT NULL, 
-	group_id CHAR(32), 
+	id VARCHAR(36) NOT NULL, 
+	group_id VARCHAR(36), 
 	batch_id VARCHAR(64) NOT NULL, 
 	root_url TEXT NOT NULL, 
 	status VARCHAR(32) NOT NULL, 
 	total_pages INTEGER NOT NULL, 
 	processed_pages INTEGER NOT NULL, 
-	metadata_json JSON, 
+	metadata_json TEXT, 
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	PRIMARY KEY (id), 
@@ -587,8 +578,8 @@ CREATE TABLE outreach_packs (
 	id VARCHAR NOT NULL, 
 	company_id VARCHAR NOT NULL, 
 	status VARCHAR(32) DEFAULT 'draft' NOT NULL, 
-	content JSON DEFAULT '{}' NOT NULL, 
-	meta JSON DEFAULT '{}' NOT NULL, 
+	content TEXT DEFAULT '{}' NOT NULL, 
+	meta TEXT DEFAULT '{}' NOT NULL, 
 	created_by_id VARCHAR NOT NULL, 
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
@@ -615,7 +606,7 @@ CREATE TABLE outreach_records (
 	"repliedAt" DATETIME, 
 	"callResult" VARCHAR, 
 	error TEXT, 
-	metadata JSON, 
+	metadata TEXT, 
 	"createdAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	"updatedAt" DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	PRIMARY KEY (id), 
@@ -623,12 +614,12 @@ CREATE TABLE outreach_records (
 );
 
 CREATE TABLE prospect_dossiers (
-	id CHAR(32) NOT NULL, 
+	id VARCHAR(36) NOT NULL, 
 	company_id VARCHAR NOT NULL, 
 	version INTEGER DEFAULT '1' NOT NULL, 
 	status VARCHAR(32) DEFAULT 'draft' NOT NULL, 
-	content JSON DEFAULT '{}' NOT NULL, 
-	meta JSON DEFAULT '{}' NOT NULL, 
+	content TEXT DEFAULT '{}' NOT NULL, 
+	meta TEXT DEFAULT '{}' NOT NULL, 
 	created_by_id VARCHAR NOT NULL, 
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
 	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
@@ -637,7 +628,7 @@ CREATE TABLE prospect_dossiers (
 );
 
 CREATE TABLE py_radar_candidates (
-	id CHAR(32) NOT NULL, 
+	id VARCHAR(36) NOT NULL, 
 	candidate_hash VARCHAR(128) NOT NULL, 
 	company_name TEXT NOT NULL, 
 	company_name_zh TEXT, 
@@ -666,12 +657,12 @@ CREATE TABLE py_radar_candidates (
 	description TEXT, 
 	confidence FLOAT, 
 	tier VARCHAR(8), 
-	match_reasons JSON DEFAULT '[]' NOT NULL, 
-	data_gaps JSON DEFAULT '[]' NOT NULL, 
-	emails JSON DEFAULT '[]' NOT NULL, 
-	phones JSON DEFAULT '[]' NOT NULL, 
+	match_reasons TEXT DEFAULT '[]' NOT NULL, 
+	data_gaps TEXT DEFAULT '[]' NOT NULL, 
+	emails TEXT DEFAULT '[]' NOT NULL, 
+	phones TEXT DEFAULT '[]' NOT NULL, 
 	approach_angle TEXT, 
-	raw_payload JSON DEFAULT '{}' NOT NULL, 
+	raw_payload TEXT DEFAULT '{}' NOT NULL, 
 	enrichment_status VARCHAR(32) DEFAULT 'pending' NOT NULL, 
 	enrichment_error TEXT, 
 	enrichment_lock_token VARCHAR(64), 
@@ -686,13 +677,13 @@ CREATE TABLE py_radar_candidates (
 );
 
 CREATE TABLE py_radar_discovery_runs (
-	id CHAR(32) NOT NULL, 
+	id VARCHAR(36) NOT NULL, 
 	profile_key VARCHAR(64) NOT NULL, 
 	trigger_source VARCHAR(32) DEFAULT 'scheduler' NOT NULL, 
 	status VARCHAR(32) DEFAULT 'queued' NOT NULL, 
 	task_id VARCHAR(128), 
-	query_snapshot JSON DEFAULT '{}' NOT NULL, 
-	stats JSON DEFAULT '{}' NOT NULL, 
+	query_snapshot TEXT DEFAULT '{}' NOT NULL, 
+	stats TEXT DEFAULT '{}' NOT NULL, 
 	error_message TEXT, 
 	started_at DATETIME, 
 	finished_at DATETIME, 
@@ -702,7 +693,7 @@ CREATE TABLE py_radar_discovery_runs (
 );
 
 CREATE TABLE py_radar_discovery_settings (
-	id CHAR(32) NOT NULL, 
+	id VARCHAR(36) NOT NULL, 
 	profile_key VARCHAR(64) NOT NULL, 
 	discovery_interval_minutes INTEGER DEFAULT '30' NOT NULL, 
 	enrichment_interval_minutes INTEGER DEFAULT '1' NOT NULL, 
@@ -722,8 +713,8 @@ CREATE TABLE py_radar_discovery_settings (
 );
 
 CREATE TABLE py_radar_enrichment_runs (
-	id CHAR(32) NOT NULL, 
-	candidate_id CHAR(32) NOT NULL, 
+	id VARCHAR(36) NOT NULL, 
+	candidate_id VARCHAR(36) NOT NULL, 
 	candidate_company_name TEXT, 
 	candidate_company_name_zh TEXT, 
 	candidate_company_name_en TEXT, 
@@ -734,7 +725,7 @@ CREATE TABLE py_radar_enrichment_runs (
 	mode VARCHAR(16) DEFAULT 'merge' NOT NULL, 
 	status VARCHAR(32) DEFAULT 'queued' NOT NULL, 
 	task_id VARCHAR(128), 
-	stats JSON DEFAULT '{}' NOT NULL, 
+	stats TEXT DEFAULT '{}' NOT NULL, 
 	error_message TEXT, 
 	started_at DATETIME, 
 	finished_at DATETIME, 
@@ -749,10 +740,12 @@ CREATE TABLE task_settings (
 	discovery_info_enabled BOOLEAN DEFAULT 'false' NOT NULL, 
 	kb_enabled BOOLEAN DEFAULT 'true' NOT NULL, 
 	growth_enabled BOOLEAN DEFAULT 'true' NOT NULL, 
-	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL, "social_auto_generate_enabled" integer DEFAULT 1 NOT NULL, "social_auto_publish_enabled" integer DEFAULT 1 NOT NULL, 
 	PRIMARY KEY (id), 
 	CONSTRAINT ck_task_settings_singleton CHECK (id = 1)
 );
+
+CREATE UNIQUE INDEX "SocialBrowserBinding_group_platform" ON "SocialBrowserBinding" ("groupId","platform");
 
 CREATE INDEX "ix_CampaignResource_campaignId" ON "CampaignResource" ("campaignId");
 
@@ -851,3 +844,4 @@ CREATE UNIQUE INDEX ix_py_radar_discovery_settings_profile_key ON py_radar_disco
 CREATE INDEX ix_py_radar_enrichment_runs_candidate_id ON py_radar_enrichment_runs (candidate_id);
 
 CREATE INDEX ix_py_radar_enrichment_runs_status ON py_radar_enrichment_runs (status);
+

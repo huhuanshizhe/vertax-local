@@ -48,13 +48,16 @@ export function ContentCreateDialog({
   const selectedPlan = readyPlans.find((plan) => plan.id === selectedPlanId);
 
   const selectTriggerClass = cn(
-    "h-auto min-h-10 w-full min-w-0 py-2.5 whitespace-normal",
+    "h-auto min-h-10 w-full min-w-0 py-2.5 whitespace-normal text-[#0B1B2B]",
+    "data-[placeholder]:text-slate-400",
     "[&_[data-slot=select-value]]:line-clamp-2",
     "[&_[data-slot=select-value]]:block",
     "[&_[data-slot=select-value]]:min-w-0",
     "[&_[data-slot=select-value]]:whitespace-normal",
     "[&_[data-slot=select-value]]:text-left",
-    "[&_[data-slot=select-value]]:leading-snug"
+    "[&_[data-slot=select-value]]:leading-snug",
+    "[&_[data-slot=select-value]]:text-[#0B1B2B]",
+    "data-[placeholder]:[&_[data-slot=select-value]]:text-slate-400"
   );
 
   return (
@@ -64,9 +67,9 @@ export function ContentCreateDialog({
         if (!isGenerating) onOpenChange(nextOpen);
       }}
     >
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-w-lg text-[#0B1B2B]">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-lg font-bold">
+          <DialogTitle className="flex items-center gap-2 text-lg font-bold text-[#0B1B2B]">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#D4AF37]/30 bg-[#FBF6EC]">
               <Sparkles className="h-4 w-4 text-[#9A7B2E]" />
             </div>
@@ -113,7 +116,12 @@ export function ContentCreateDialog({
           </div>
         </div>
         <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isGenerating}>
+          <Button
+            variant="outline"
+            className="border-[#E8E0D0] text-[#0B1B2B] hover:bg-[#FBF6EC] hover:text-[#0B1B2B]"
+            onClick={() => onOpenChange(false)}
+            disabled={isGenerating}
+          >
             取消
           </Button>
           <Button

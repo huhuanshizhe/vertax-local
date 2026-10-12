@@ -19,11 +19,20 @@ echo ================================
 cd /d "%PROJECT_DIR%"
 
 REM Avoid pnpm treating installs as --production during script deps checks.
-REM (confirm-modules-purge=false is in .npmrc for non-TTY builds; do not set CI=true
-REM here — it enables frozen-lockfile and breaks when package.json ahead of lockfile.)
+REM confirmModulesPurge=false in .npmrc / pnpm-workspace.yaml for pnpm 11 non-TTY.
+REM Do not set CI=true — it enables frozen-lockfile.
+REM assemble 的 `pnpm deploy --prod` 会把根 node_modules 记成无 devDependencies；
+REM 必须每次全量 install，否则下一步 vite build 会被卸掉。
 set "NODE_ENV="
 
-echo [0/5] Cleaning previous build output...
+echo [0/6] Cleaning leftover processes...
+call "%PROJECT_DIR%stop.bat" --no-pause
+REM stop.bat 可能留下非 0 errorlevel（例如 taskkill 未命中）；清理本身不阻断打包
+if errorlevel 1 (
+    echo Cleanup finished with warnings ^(continuing^)
+)
+
+echo [1/6] Cleaning previous build output...
 call "%PROJECT_DIR%build-clean.bat" --no-pause
 if !errorlevel! neq 0 (
     echo Build clean failed
@@ -31,19 +40,15 @@ if !errorlevel! neq 0 (
     exit /b 1
 )
 
-if not exist "%ROOT_NODE_MODULES%" (
-    echo [1/5] Installing root dependencies...
-    call pnpm install
-    if !errorlevel! neq 0 (
-        echo Root dependency install failed
-        pause
-        exit /b 1
-    )
-) else (
-    echo [1/5] Root dependencies OK
+echo [2/6] Installing root dependencies ^(full, incl. Vite^)...
+call pnpm install --prod=false
+if !errorlevel! neq 0 (
+    echo Root dependency install failed
+    pause
+    exit /b 1
 )
 
-echo [2/5] Checking resource directories...
+echo [3/6] Checking resource directories...
 if not exist "%PORTABLE_DIR%" (
     echo Missing portable directory: %PORTABLE_DIR%
     pause
@@ -53,7 +58,7 @@ if not exist "%PORTABLE_DIR%" (
 echo   - Found portable directory
 echo   - These will be packaged into %OUT_DIR%\resources\
 
-echo [3/5] Running web build...
+echo [4/6] Running web build...
 call pnpm run build:web
 if !errorlevel! neq 0 (
     echo Web build failed
@@ -61,7 +66,7 @@ if !errorlevel! neq 0 (
     exit /b 1
 )
 
-echo [4/5] Building node-service + copying web-dist to public...
+echo [5/6] Building node-service + copying web-dist to public...
 call pnpm run build:node
 if !errorlevel! neq 0 (
     echo Node service build failed
@@ -69,7 +74,7 @@ if !errorlevel! neq 0 (
     exit /b 1
 )
 
-echo [5/5] Running tauri build + assemble release...
+echo [6/6] Running tauri build + assemble release...
 set "CARGO_TARGET_DIR=%PROJECT_DIR%src-tauri\target"
 call pnpm exec tauri build --no-bundle
 if !errorlevel! neq 0 (

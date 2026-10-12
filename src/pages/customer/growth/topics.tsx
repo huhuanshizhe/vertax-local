@@ -176,21 +176,50 @@ export default function GrowthTopicsPage() {
     url: getGrowthTopicSyncStreamUrl("default"),
     onMessage: (payload) => {
       if (!mountedRef.current) return;
-      setSyncStatus(normalizeTopicSyncStatus(payload.syncStatus));
-      setIsSubmittingSync(false);
+      // 兼容：旧流可能直接推 syncStatus 字段体（无 type/syncStatus 包装）
+      const nextStatus = normalizeTopicSyncStatus(
+        payload?.syncStatus ?? (payload as unknown as Record<string, unknown>),
+      );
+      setSyncStatus(nextStatus);
+      if (nextStatus.isSyncing) {
+        setIsSubmittingSync(false);
+      }
 
       if (payload.type === "completed") {
+        setIsSubmittingSync(false);
         toast.success(topicsGeneratedRef.current ? "主题已重新生成" : "主题已生成");
         void loadCluster({ silent: true });
       } else if (payload.type === "failed") {
-        const message = payload.syncStatus?.error || "主题生成失败";
+        setIsSubmittingSync(false);
+        const message = nextStatus.error || payload.syncStatus?.error || "主题生成失败";
         toast.error(message);
         void loadCluster({ silent: true });
       } else if (payload.type === "expired") {
+        setIsSubmittingSync(false);
         void loadCluster({ silent: true });
       }
     },
   });
+
+  // SSE 之外再轮询，防止流中断后 loading 假停
+  useEffect(() => {
+    if (!isGlobalSyncing) return;
+    const timer = setInterval(() => {
+      void refreshSyncStatus();
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [isGlobalSyncing, refreshSyncStatus]);
+
+  const wasSyncingRef = useRef(false);
+  useEffect(() => {
+    if (syncStatus.isSyncing) {
+      wasSyncingRef.current = true;
+      return;
+    }
+    if (!wasSyncingRef.current) return;
+    wasSyncingRef.current = false;
+    void loadCluster({ silent: true });
+  }, [syncStatus.isSyncing, loadCluster]);
 
   function handleSyncClick() {
     if (isGlobalSyncing) return;
@@ -208,16 +237,29 @@ export default function GrowthTopicsPage() {
     try {
       const data = await syncTopicClusterFromKnowledge();
       if (!mountedRef.current) return;
-      setSyncStatus(extractTopicSyncStatus(data as TopicSyncStartPayload & Record<string, unknown>));
+      const status = extractTopicSyncStatus(data as TopicSyncStartPayload & Record<string, unknown>);
+      // 入队成功后即使响应里漏了 isSyncing，也保持 loading，直到 SSE/轮询确认结束
+      setSyncStatus(
+        data.accepted
+          ? {
+              ...status,
+              isSyncing: true,
+              taskId: data.taskId ?? status.taskId,
+              requestId: data.requestId ?? status.requestId,
+            }
+          : status,
+      );
       if (!data.accepted) {
         throw new Error("主题生成任务未入队");
       }
     } catch (error) {
       if (mountedRef.current) {
+        setIsSubmittingSync(false);
         await refreshSyncStatus();
         toast.error(error instanceof Error ? error.message : "主题生成失败");
       }
     } finally {
+      // 入队请求很快返回；loading 改由 syncStatus.isSyncing（SSE/轮询）维持
       if (mountedRef.current) {
         setIsSubmittingSync(false);
       }

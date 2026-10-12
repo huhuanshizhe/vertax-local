@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
+import type { Response } from 'express';
 import { badRequest, notFound } from '../common/errors.js';
 import { nowIso, parseJson, toJson } from '../common/json.js';
 import { getDb, schema } from '../db/index.js';
@@ -9,6 +10,7 @@ import { JOB_NAMES } from '../queue/queue.constants.js';
 import { syncTopicClusterFromKnowledge } from './topic-sync.js';
 
 const PROFILE_KEY = 'default';
+const SYNC_STATUS_TTL_MS = 15 * 60 * 1000;
 const DEFAULT_TOPIC_CONTENT = {
   topicCluster: {
     name: '',
@@ -24,23 +26,84 @@ const DEFAULT_TOPIC_CONTENT = {
   lastSyncedAt: null,
 };
 
+type TopicSyncState = {
+  isSyncing: boolean;
+  startedAt: string | null;
+  expiresAt: string | null;
+  error: string | null;
+  taskId: string | null;
+  requestId: string | null;
+};
+
+function syncStatusConfigKey(profileKey: string) {
+  return `growth.topic_sync.${profileKey || PROFILE_KEY}`;
+}
+
 @Injectable()
 export class GrowthService {
   private readonly logger = new Logger(GrowthService.name);
-  private syncState = new Map<string, { isSyncing: boolean; error?: string; taskId?: string }>();
 
   constructor(@Inject(JobsService) private readonly jobs: JobsService) {}
 
-  private syncStatus(profileKey = PROFILE_KEY) {
-    const s = this.syncState.get(profileKey) || { isSyncing: false };
+  private readPersistedSync(profileKey = PROFILE_KEY): TopicSyncState {
+    const row = getDb()
+      .select()
+      .from(schema.appConfig)
+      .where(eq(schema.appConfig.key, syncStatusConfigKey(profileKey)))
+      .get();
+    const raw = parseJson<Partial<TopicSyncState>>(row?.value, {});
+    const startedAt = typeof raw.startedAt === 'string' ? raw.startedAt : null;
+    const expiresAt = typeof raw.expiresAt === 'string' ? raw.expiresAt : null;
+    let isSyncing = Boolean(raw.isSyncing);
+    if (isSyncing && expiresAt) {
+      const expMs = Date.parse(expiresAt);
+      if (Number.isFinite(expMs) && Date.now() > expMs) {
+        isSyncing = false;
+      }
+    }
     return {
-      isSyncing: s.isSyncing,
-      startedAt: null,
-      expiresAt: null,
-      error: s.error ?? null,
-      requestId: null,
-      taskId: s.taskId ?? null,
+      isSyncing,
+      startedAt,
+      expiresAt,
+      error: typeof raw.error === 'string' ? raw.error : null,
+      taskId: typeof raw.taskId === 'string' ? raw.taskId : null,
+      requestId: typeof raw.requestId === 'string' ? raw.requestId : null,
     };
+  }
+
+  private writePersistedSync(profileKey: string, state: TopicSyncState) {
+    const key = syncStatusConfigKey(profileKey);
+    const db = getDb();
+    const now = nowIso();
+    const value = toJson(state);
+    const existing = db.select().from(schema.appConfig).where(eq(schema.appConfig.key, key)).get();
+    if (existing) {
+      db.update(schema.appConfig)
+        .set({ value, updatedAt: now })
+        .where(eq(schema.appConfig.key, key))
+        .run();
+    } else {
+      db.insert(schema.appConfig).values({ key, value, updatedAt: now }).run();
+    }
+  }
+
+  private syncStatus(profileKey = PROFILE_KEY): TopicSyncState {
+    const s = this.readPersistedSync(profileKey);
+    // 过期仍标记进行中 → 落库纠正，避免 worker 崩溃后永久卡住
+    if (s.isSyncing && s.expiresAt) {
+      const expMs = Date.parse(s.expiresAt);
+      if (Number.isFinite(expMs) && Date.now() > expMs) {
+        const cleared: TopicSyncState = {
+          ...s,
+          isSyncing: false,
+          expiresAt: null,
+          error: s.error || '主题生成超时，请重试',
+        };
+        this.writePersistedSync(profileKey, cleared);
+        return cleared;
+      }
+    }
+    return s;
   }
 
   private ensureTopicCluster() {
@@ -84,9 +147,59 @@ export class GrowthService {
     return this.syncStatus(profileKey || PROFILE_KEY);
   }
 
-  syncStatusStream(profileKey?: string) {
-    const payload = this.syncStatus(profileKey || PROFILE_KEY);
-    return `data: ${JSON.stringify(payload)}\n\n`;
+  /**
+   * SSE：持续推送 { type, profileKey, syncStatus }。
+   * 状态落库，API 与 BullMQ worker 进程可见。连接由客户端关闭；勿过早 end（EventSource 会疯狂重连）。
+   */
+  streamSyncStatus(profileKey: string | undefined, res: Response) {
+    const key = profileKey || PROFILE_KEY;
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    let lastSyncing: boolean | null = null;
+    const write = (type: string, syncStatus: TopicSyncState) => {
+      res.write(`data: ${JSON.stringify({ type, profileKey: key, syncStatus })}\n\n`);
+    };
+
+    const tick = () => {
+      const syncStatus = this.syncStatus(key);
+      if (lastSyncing === true && !syncStatus.isSyncing) {
+        write(syncStatus.error ? 'failed' : 'completed', syncStatus);
+      } else if (syncStatus.isSyncing) {
+        write('progress', syncStatus);
+      } else if (lastSyncing === null) {
+        write('idle', syncStatus);
+      } else {
+        write('heartbeat', syncStatus);
+      }
+      lastSyncing = syncStatus.isSyncing;
+    };
+
+    try {
+      tick();
+    } catch (err) {
+      this.logger.warn(
+        `topic sync SSE first tick failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      res.end();
+      return;
+    }
+
+    const timer = setInterval(() => {
+      try {
+        tick();
+      } catch (err) {
+        clearInterval(timer);
+        this.logger.warn(
+          `topic sync SSE tick failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        res.end();
+      }
+    }, 2000);
+
+    res.on('close', () => clearInterval(timer));
   }
 
   saveTopics(body: { content: Record<string, unknown>; source_meta?: Record<string, unknown> | null }) {
@@ -114,18 +227,28 @@ export class GrowthService {
     evidenceIds?: string[];
   }) {
     const key = body.profileKey || PROFILE_KEY;
-    const state = this.syncState.get(key) || { isSyncing: false };
+    const state = this.syncStatus(key);
     if (state.isSyncing && !body.force) badRequest('主题同步正在进行中');
     const focusSegment = body.focusSegment ?? body.focus_segment ?? null;
     const evidenceIds = body.evidenceIds ?? body.evidence_ids;
     const { id: taskId } = await this.jobs.enqueue(
       JOB_NAMES.GROWTH_SYNC_TOPICS,
       { profileKey: key, focusSegment, evidenceIds },
-      { jobId: `growth-sync-${key}` },
+      // 固定 jobId 会在上次任务未清理时入队失败；每次用唯一 id
+      { jobId: `growth-sync-${key}-${Date.now()}` },
     );
-    this.syncState.set(key, { isSyncing: true, taskId: String(taskId) });
+    const startedAt = nowIso();
+    const expiresAt = new Date(Date.now() + SYNC_STATUS_TTL_MS).toISOString();
+    this.writePersistedSync(key, {
+      isSyncing: true,
+      startedAt,
+      expiresAt,
+      error: null,
+      taskId: String(taskId),
+      requestId: String(taskId),
+    });
     const topic = this.getTopics();
-    return { ...topic, accepted: true, queuedAt: nowIso(), taskId, requestId: taskId };
+    return { ...topic, accepted: true, queuedAt: startedAt, taskId, requestId: taskId };
   }
 
   async handleSyncJob(
@@ -133,6 +256,19 @@ export class GrowthService {
     opts?: { focusSegment?: string | null; evidenceIds?: string[] },
   ) {
     const key = profileKey || PROFILE_KEY;
+    const prev = this.readPersistedSync(key);
+    // worker 进程入口：确保落库为进行中（API 入队已写过；兜底）
+    if (!prev.isSyncing) {
+      const startedAt = nowIso();
+      this.writePersistedSync(key, {
+        isSyncing: true,
+        startedAt,
+        expiresAt: new Date(Date.now() + SYNC_STATUS_TTL_MS).toISOString(),
+        error: null,
+        taskId: prev.taskId,
+        requestId: prev.requestId,
+      });
+    }
     try {
       const payload = await syncTopicClusterFromKnowledge({
         focusSegment: opts?.focusSegment,
@@ -148,12 +284,26 @@ export class GrowthService {
         })
         .where(eq(schema.growthTopicClusters.id, row.id))
         .run();
-      this.syncState.set(key, { isSyncing: false, taskId: undefined, error: undefined });
+      this.writePersistedSync(key, {
+        isSyncing: false,
+        startedAt: prev.startedAt,
+        expiresAt: null,
+        error: null,
+        taskId: prev.taskId,
+        requestId: prev.requestId,
+      });
       return { success: true, profileKey: key, evidenceCount: payload.source_meta.evidenceCount };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(`growth topic sync failed: ${message}`);
-      this.syncState.set(key, { isSyncing: false, taskId: undefined, error: message });
+      this.writePersistedSync(key, {
+        isSyncing: false,
+        startedAt: prev.startedAt,
+        expiresAt: null,
+        error: message,
+        taskId: prev.taskId,
+        requestId: prev.requestId,
+      });
       throw err;
     }
   }

@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   AlertCircle,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   FileText,
@@ -15,13 +14,11 @@ import {
 import {
   getCalendar,
   getGeneratedContents,
-  getGeneratingCampaigns,
-  getRecentPublishedCampaigns,
+  getGeneratingPosts,
+  getRecentPublishedPosts,
   getSocialAutomationSettings,
   patchSocialAutomationSettings,
   type SocialCampaign,
-  type GeneratingCampaign,
-  type RecentPublishedCampaign,
   type GeneratedContent,
   type CalendarData,
   type SocialAutomationSettings,
@@ -372,6 +369,12 @@ function PostListItem({
           <span className="text-sm font-semibold tabular-nums text-[#0B1B2B]">
             {formatListSchedule(post.scheduledAt)}
           </span>
+          {post.status === "generating" && (
+            <span className="inline-flex items-center gap-1 rounded bg-blue-100 px-1.5 py-0.5 text-xs font-medium text-blue-700">
+              <Loader2 size={10} className="animate-spin" />
+              生成中
+            </span>
+          )}
           {post.publishStatus === "publishing" && (
             <span className="rounded bg-[#FEF3C7] px-1.5 py-0.5 text-xs font-medium text-[#D97706]">发布中</span>
           )}
@@ -423,121 +426,6 @@ function PostListView({ posts, campaigns, emptyText, onPreview }: PostListViewPr
           post={post}
           campaignName={post.campaignId ? nameById.get(post.campaignId) : null}
           onPreview={() => onPreview(post)}
-        />
-      ))}
-    </div>
-  );
-}
-
-function formatCampaignDateRange(start: string | null, end: string | null): string {
-  if (!start && !end) return "未设置日期";
-  const fmt = (iso: string | null) => {
-    if (!iso) return "?";
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return "?";
-    return `${d.getMonth() + 1}/${d.getDate()}`;
-  };
-  return `${fmt(start)} – ${fmt(end)}`;
-}
-
-type CalendarCampaignListItem = GeneratingCampaign | RecentPublishedCampaign;
-
-/** 列表 tab 大号活动行：贴近活动格子卡片，放大更易读 */
-function CampaignListItem({
-  campaign,
-  variant,
-  onOpen,
-}: {
-  campaign: CalendarCampaignListItem;
-  variant: "generating" | "recentPublished";
-  onOpen: () => void;
-}) {
-  const isGenerating = variant === "generating";
-  const gen = isGenerating ? (campaign as GeneratingCampaign) : null;
-  const recent = !isGenerating ? (campaign as RecentPublishedCampaign) : null;
-  const count = isGenerating ? (gen?.generatingCount ?? 0) : (recent?.recentPublishCount ?? 0);
-
-  return (
-    <button
-      type="button"
-      onClick={onOpen}
-      className={`group flex w-full items-start gap-3 rounded-xl border border-[#E8E0D0]/80 px-4 py-3.5 text-left transition-colors hover:border-[#D4AF37]/45 hover:bg-[#FFFCF5] cursor-pointer ${
-        isGenerating
-          ? "border-l-[5px] border-l-[#3B82F6] bg-[#EFF6FF]"
-          : "border-l-[5px] border-l-[#D4AF37] bg-[#FFFDF5]"
-      }`}
-      title={campaign.name}
-    >
-      {campaign.coverImage ? (
-        <img
-          src={campaign.coverImage}
-          alt=""
-          className="mt-0.5 h-12 w-16 shrink-0 rounded-md object-cover bg-slate-100"
-        />
-      ) : (
-        <div className="mt-0.5 h-12 w-16 shrink-0 rounded-md bg-gradient-to-br from-[#F0EDE6] to-[#E8E0D0]" />
-      )}
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          {isGenerating ? (
-            <Loader2 size={14} className="shrink-0 animate-spin text-[#2563EB]" />
-          ) : (
-            <CheckCircle2 size={14} className="shrink-0 text-[#16A34A]" />
-          )}
-          <span
-            className={`rounded px-1.5 py-0.5 text-xs font-medium ${
-              isGenerating ? "bg-blue-100 text-blue-700" : "bg-[#FEF3C7] text-[#B8960C]"
-            }`}
-          >
-            {isGenerating ? "生成中" : "已发布"}
-          </span>
-          {count > 0 && (
-            <span className="text-xs font-medium tabular-nums text-slate-500">{count} 帖</span>
-          )}
-          <span className="text-sm font-semibold tabular-nums text-[#0B1B2B]">
-            {isGenerating
-              ? formatCampaignDateRange(campaign.startDate, campaign.endDate)
-              : formatListSchedule(recent?.recentPublishedAt ?? null)}
-          </span>
-        </div>
-        <p className="mt-1.5 line-clamp-2 text-sm font-medium leading-snug text-[#0B1B2B]">{campaign.name}</p>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          {campaign.goal && (
-            <span className="truncate text-xs text-slate-500">{truncateText(campaign.goal, 80)}</span>
-          )}
-          {Array.isArray(campaign.platforms) && campaign.platforms.length > 0 && (
-            <PlatformIconRow platforms={campaign.platforms} size={14} gap={4} />
-          )}
-        </div>
-      </div>
-    </button>
-  );
-}
-
-interface CampaignListViewProps {
-  campaigns: CalendarCampaignListItem[];
-  variant: "generating" | "recentPublished";
-  emptyText: string;
-  onOpen: (campaign: CalendarCampaignListItem) => void;
-}
-
-function CampaignListView({ campaigns, variant, emptyText, onOpen }: CampaignListViewProps) {
-  if (campaigns.length === 0) {
-    return (
-      <div className="flex min-h-[220px] items-center justify-center rounded-xl border border-dashed border-[#E8E0D0] bg-[#FCFAF7] px-6 py-10">
-        <p className="text-sm text-slate-400">{emptyText}</p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-2.5">
-      {campaigns.map((campaign) => (
-        <CampaignListItem
-          key={campaign.id}
-          campaign={campaign}
-          variant={variant}
-          onOpen={() => onOpen(campaign)}
         />
       ))}
     </div>
@@ -801,8 +689,6 @@ export default function SocialCalendarPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [calendarData, setCalendarData] = useState<CalendarData>({ campaigns: [], generatedContents: [] });
-  const [generatingCampaigns, setGeneratingCampaigns] = useState<GeneratingCampaign[]>([]);
-  const [recentPublishedCampaigns, setRecentPublishedCampaigns] = useState<RecentPublishedCampaign[]>([]);
   const [previewPost, setPreviewPost] = useState<GeneratedContent | null>(null);
   const [automation, setAutomation] = useState<SocialAutomationSettings | null>(null);
   const [savingAutoGenerate, setSavingAutoGenerate] = useState(false);
@@ -859,11 +745,11 @@ export default function SocialCalendarPage() {
     setError(null);
     try {
       if (viewMode === "generating") {
-        setGeneratingCampaigns(await getGeneratingCampaigns());
+        setCalendarData(await getGeneratingPosts());
         return;
       }
       if (viewMode === "recentPublished") {
-        setRecentPublishedCampaigns(await getRecentPublishedCampaigns());
+        setCalendarData(await getRecentPublishedPosts());
         return;
       }
       let start: Date, end: Date;
@@ -966,6 +852,7 @@ export default function SocialCalendarPage() {
     const today = new Date();
     return calendarData.generatedContents
       .filter((p) => {
+        if (p.reviewStatus === "rejected") return false;
         if (p.publishStatus === "publishing") return false;
         const d = effectivePostDate(p);
         return d && isSameDay(new Date(d), today);
@@ -973,13 +860,14 @@ export default function SocialCalendarPage() {
       .sort(compareByScheduledAt);
   }, [calendarData.generatedContents, todayKey]);
 
-  /** 当前−5min … 当前+3h 将发布的帖子（不含正在发布） */
+  /** 当前−5min … 当前+3h 将发布的帖子（不含正在发布 / 不发布） */
   const soonPosts = useMemo(() => {
     const nowMs = Date.now();
     const t0 = nowMs - SOON_LOOKBACK_MS;
     const t1 = nowMs + SOON_AHEAD_MS;
     return calendarData.generatedContents
       .filter((p) => {
+        if (p.reviewStatus === "rejected") return false;
         if (p.publishStatus === "publishing") return false;
         const raw = effectivePostDate(p);
         if (!raw) return false;
@@ -996,11 +884,21 @@ export default function SocialCalendarPage() {
       .sort(compareByScheduledAt);
   }, [calendarData.generatedContents]);
 
+  const generatingPosts = useMemo(
+    () => calendarData.generatedContents,
+    [calendarData.generatedContents],
+  );
+
+  const recentPublishedPosts = useMemo(
+    () => calendarData.generatedContents,
+    [calendarData.generatedContents],
+  );
+
   const pageTitle = useMemo(() => {
     if (viewMode === "generating") {
-      return generatingCampaigns.length > 0
-        ? `${generatingCampaigns.length} 个活动正在生成`
-        : "暂无正在生成的活动";
+      return generatingPosts.length > 0
+        ? `${generatingPosts.length} 条正在生成`
+        : "暂无正在生成的帖子";
     }
     if (viewMode === "today") {
       return `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日 · 今日排期`;
@@ -1014,8 +912,8 @@ export default function SocialCalendarPage() {
       return publishingPosts.length > 0 ? `${publishingPosts.length} 条发布中` : "暂无发布中的帖子";
     }
     if (viewMode === "recentPublished") {
-      return recentPublishedCampaigns.length > 0
-        ? `近 3 小时内 · ${recentPublishedCampaigns.length} 个活动`
+      return recentPublishedPosts.length > 0
+        ? `近 3 小时内 · ${recentPublishedPosts.length} 条`
         : "近 3 小时内暂无发布";
     }
     if (viewMode === "week") {
@@ -1028,8 +926,8 @@ export default function SocialCalendarPage() {
     weekDays,
     currentDate,
     todayKey,
-    generatingCampaigns.length,
-    recentPublishedCampaigns.length,
+    generatingPosts.length,
+    recentPublishedPosts.length,
     soonPosts.length,
     publishingPosts.length,
   ]);
@@ -1127,11 +1025,11 @@ export default function SocialCalendarPage() {
         )}
 
         {viewMode === "generating" && (
-          <CampaignListView
-            variant="generating"
-            campaigns={generatingCampaigns}
-            emptyText="当前没有正在生成内容的活动"
-            onOpen={(c) => navigate(`/customer/social/campaigns/${c.id}`)}
+          <PostListView
+            posts={generatingPosts}
+            campaigns={calendarData.campaigns}
+            emptyText="当前没有正在生成的帖子"
+            onPreview={(p) => void handleOpenPostPreview(p)}
           />
         )}
 
@@ -1163,11 +1061,11 @@ export default function SocialCalendarPage() {
         )}
 
         {viewMode === "recentPublished" && (
-          <CampaignListView
-            variant="recentPublished"
-            campaigns={recentPublishedCampaigns}
-            emptyText="近 3 小时内没有完成发布的活动"
-            onOpen={(c) => navigate(`/customer/social/campaigns/${c.id}`)}
+          <PostListView
+            posts={recentPublishedPosts}
+            campaigns={calendarData.campaigns}
+            emptyText="近 3 小时内没有完成发布的帖子"
+            onPreview={(p) => void handleOpenPostPreview(p)}
           />
         )}
 
