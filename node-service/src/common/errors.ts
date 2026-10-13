@@ -13,6 +13,14 @@ export function conflict(message: string): never {
   throw new HttpException({ detail: message }, HttpStatus.CONFLICT);
 }
 
+export function serviceUnavailable(message: string): never {
+  throw new HttpException({ detail: message }, HttpStatus.SERVICE_UNAVAILABLE);
+}
+
+export function badGateway(message: string): never {
+  throw new HttpException({ detail: message }, HttpStatus.BAD_GATEWAY);
+}
+
 /**
  * Match FastAPI business errors:
  * `{ "detail": { "code", "message", ... } }`

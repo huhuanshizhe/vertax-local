@@ -79,6 +79,20 @@ function personaMatchScore(candidate: string, persona: BuyerPersona): number {
   return score;
 }
 
+/** 按 role / title / name / index 精确匹配 ICP（对齐 Python find_persona_by_ref）。 */
+export function findPersonaByRef(personas: BuyerPersona[], personaRef: string): BuyerPersona {
+  const ref = String(personaRef || '').trim();
+  if (!ref) throw new Error('buyer persona ref is required');
+  for (let index = 0; index < personas.length; index++) {
+    const persona = personas[index]!;
+    const role = personaCanonicalRole(persona);
+    const title = personaDisplayTitle(persona);
+    const name = String(persona.name || '').trim();
+    if (ref === String(index) || ref === role || ref === title || ref === name) return persona;
+  }
+  throw new Error('buyer persona not found in company profile');
+}
+
 export function resolvePersonaRole(raw: string | null | undefined, personas: BuyerPersona[]): string | null {
   if (!personas.length) return raw ? String(raw).trim() : null;
   const candidate = String(raw || '').trim();

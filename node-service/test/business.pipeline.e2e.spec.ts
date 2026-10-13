@@ -305,8 +305,11 @@ describe('business pipeline e2e (queue + worker)', () => {
       expect(topicClusterHasContent(topics.content)).toBe(true);
     }, 360_000);
 
-    it('plans generate/patch/delete', async () => {
-      const gen = await request(server).post('/api/growth/plans/generate').send({}).expect(201);
+    it('plans create/patch/delete', async () => {
+      const gen = await request(server)
+        .post('/api/growth/plans')
+        .send({ title: '规划-e2e-raw', intent: 'informational', status: 'draft' })
+        .expect(201);
       const planId = gen.body.id as string;
       expect(planId).toBeTruthy();
       await request(server).get(`/api/growth/plans/${planId}`).expect(200);
@@ -315,7 +318,10 @@ describe('business pipeline e2e (queue + worker)', () => {
     });
 
     it('contents CRUD + filter', async () => {
-      const plan = await request(server).post('/api/growth/plans/generate').send({}).expect(201);
+      const plan = await request(server)
+        .post('/api/growth/plans')
+        .send({ title: '内容关联规划-e2e', intent: 'informational', status: 'draft' })
+        .expect(201);
       const created = await request(server)
         .post('/api/growth/contents')
         .send({

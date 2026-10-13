@@ -253,8 +253,7 @@ export default function GrowthContentsPage() {
       <GrowthPageHeader
         layer="执行层"
         title="内容库"
-        description="沉淀可发布的成品资产：正文、SEO 元数据与 GEO 简版，一站完成润色。"
-        motto="好内容不是写完就好，而是能被找到、被引用、被信任。"
+        description="沉淀可发布的成品资产：正文、SEO 元数据与 GEO摘要，一站完成润色。"
         icon={FileText}
         actions={
           <Button
@@ -489,15 +488,19 @@ export default function GrowthContentsPage() {
       />
 
       <Dialog open={Boolean(deleteTargetId)} onOpenChange={(open) => !open && setDeleteTargetId(null)}>
-        <DialogContent>
+        <DialogContent className="text-[#0B1B2B]">
           <DialogHeader>
-            <DialogTitle>确认删除</DialogTitle>
+            <DialogTitle className="text-[#0B1B2B]">确认删除</DialogTitle>
             <DialogDescription>
               确定删除「{deleteTarget?.title || "此内容"}」？删除后不可恢复。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setDeleteTargetId(null)}>
+            <Button
+              variant="outline"
+              className="border-[#E8E0D0] text-[#0B1B2B] hover:bg-[#FBF6EC] hover:text-[#0B1B2B]"
+              onClick={() => setDeleteTargetId(null)}
+            >
               取消
             </Button>
             <Button variant="destructive" onClick={() => void handleDelete()} disabled={isDeleting}>
@@ -509,13 +512,17 @@ export default function GrowthContentsPage() {
       </Dialog>
 
       <Dialog open={bulkDeleteOpen} onOpenChange={setBulkDeleteOpen}>
-        <DialogContent>
+        <DialogContent className="text-[#0B1B2B]">
           <DialogHeader>
-            <DialogTitle>确认批量删除</DialogTitle>
+            <DialogTitle className="text-[#0B1B2B]">确认批量删除</DialogTitle>
             <DialogDescription>将软删除已选的 {selectedIds.length} 条内容，此操作不可撤销。</DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2">
-            <Button variant="outline" onClick={() => setBulkDeleteOpen(false)}>
+            <Button
+              variant="outline"
+              className="border-[#E8E0D0] text-[#0B1B2B] hover:bg-[#FBF6EC] hover:text-[#0B1B2B]"
+              onClick={() => setBulkDeleteOpen(false)}
+            >
               取消
             </Button>
             <Button variant="destructive" onClick={() => void handleBulkDelete()} disabled={isBulkDeleting}>

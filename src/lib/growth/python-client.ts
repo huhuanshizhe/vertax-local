@@ -1,6 +1,8 @@
 import { getApiBaseUrl } from '@/lib/api-base';
 const GROWTH_API_TIMEOUT_MS = 15000;
 const GROWTH_SYNC_TIMEOUT_MS = 180000;
+/** 从规划生成正文：四步 LLM + Exa，可能超过 3 分钟 */
+const GROWTH_CONTENT_PIPELINE_TIMEOUT_MS = 600000;
 
 export class GrowthApiError extends Error {
   status: number;
@@ -405,7 +407,7 @@ export function generateContentFromPlan(planId: string) {
   return requestGrowth<GrowthContent>(
     `contents/generate-from-plan/${planId}`,
     { method: "POST" },
-    GROWTH_SYNC_TIMEOUT_MS
+    GROWTH_CONTENT_PIPELINE_TIMEOUT_MS
   );
 }
 

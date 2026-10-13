@@ -22,6 +22,8 @@ export const TOPIC_CLUSTER_SYSTEM_PROMPT = `你是B2B出海 SEO/AEO/GEO 内容�
 - 证据 ID 必须来自输入
 - contentMap[].targetRole 必须是用户提示中列出的 ICP role 原文，不得自造英文职位名
 - 每个 ICP role 在全部 contentMap 中至少出现 1 次；优先让每个角色都拥有 TOFU/MOFU/BOFU 不同阶段的内容方向
+- 面向用户的文案字段必须使用简体中文：topicCluster.name、customerUnderstanding、buyerUnderstanding、questionDirections、publishingDirections、clusters[].pillar/clusterName、contentMap[].title/briefGoal/targetQuestion、openQuestions 等；枚举字段（TOFU/MOFU/BOFU、intent、type）保持英文枚举值
+- 内容方向标题要彼此差异化，避免多条共用同一英文前缀模板
 - 只输出 JSON。`;
 
 const STRING_ARRAY = { type: 'array', items: { type: 'string' } } as const;
@@ -245,7 +247,7 @@ export async function syncTopicClusterFromKnowledge(opts?: {
     formatBuyerPersonasForPrompt(buyerPersonas) +
     formatEvidencesForPrompt(evidences) +
     (opts?.focusSegment ? `=== 聚焦细分市场 ===\n${opts.focusSegment}\n` : '') +
-    '\n请生成完整 Topic Cluster JSON。';
+    '\n请生成完整 Topic Cluster JSON（用户可见文案一律简体中文）。';
 
   const env = readLlmEnv();
   const parsed = await chatJsonSchema<Record<string, unknown>>({

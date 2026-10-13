@@ -168,7 +168,11 @@ export function ContentLiveEditDialog({ open, onOpenChange, value, onConfirm }: 
           </div>
 
           <DialogFooter className="shrink-0 gap-2 border-t border-[#E8E0D0] bg-[#FFFCF7] px-5 py-4">
-            <Button variant="outline" onClick={requestClose}>
+            <Button
+              variant="outline"
+              className="border-[#E8E0D0] text-[#0B1B2B] hover:bg-[#FBF6EC] hover:text-[#0B1B2B]"
+              onClick={requestClose}
+            >
               取消
             </Button>
             <Button className="bg-[#0B1B2B] text-white hover:bg-[#132A40]" onClick={handleConfirm}>

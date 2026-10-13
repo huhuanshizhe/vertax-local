@@ -272,7 +272,6 @@ export default function GrowthTopicsPage() {
         layer="战略层"
         title="主题集群"
         description="把企业认知翻译成可执行的内容地图，先定方向，再谈产出。"
-        motto="每一次生成，都是在为出海增长校准罗盘。"
         icon={Layers}
         stats={[
           { label: "置信度", value: formatConfidence(cluster?.content?.confidence), tone: "gold" },

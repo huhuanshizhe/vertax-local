@@ -64,7 +64,7 @@ export function PlanEditDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>编辑内容规划</DialogTitle>
+          <DialogTitle className="text-lg font-semibold text-[#0B1B2B]">编辑内容规划</DialogTitle>
         </DialogHeader>
         <div className="space-y-4 py-2">
           {personaLabel ? (
@@ -82,25 +82,31 @@ export function PlanEditDialog({
             </div>
           ) : null}
           <div className="space-y-2">
-            <Label htmlFor="edit-plan-title">标题</Label>
+            <Label htmlFor="edit-plan-title" className="text-slate-600">
+              标题
+            </Label>
             <Input
               id="edit-plan-title"
+              className="text-[#0B1B2B]"
               value={form.title}
               onChange={(event) => onFormChange({ ...form, title: event.target.value })}
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="edit-plan-keywords">目标关键词（逗号分隔）</Label>
+            <Label htmlFor="edit-plan-keywords" className="text-slate-600">
+              目标关键词（逗号分隔）
+            </Label>
             <Input
               id="edit-plan-keywords"
+              className="text-[#0B1B2B]"
               value={form.keywords}
               onChange={(event) => onFormChange({ ...form, keywords: event.target.value })}
             />
           </div>
           <div className="space-y-2">
-            <Label>搜索意图</Label>
+            <Label className="text-slate-600">搜索意图</Label>
             <Select value={form.intent} onValueChange={(value) => onFormChange({ ...form, intent: value })}>
-              <SelectTrigger>
+              <SelectTrigger className="text-[#0B1B2B] data-[placeholder]:text-slate-400">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -113,9 +119,12 @@ export function PlanEditDialog({
             </Select>
           </div>
           <div className="space-y-2">
-            <Label htmlFor="edit-plan-notes">备注（可选）</Label>
+            <Label htmlFor="edit-plan-notes" className="text-slate-600">
+              备注（可选）
+            </Label>
             <Textarea
               id="edit-plan-notes"
+              className="text-[#0B1B2B]"
               value={form.notes}
               onChange={(event) => onFormChange({ ...form, notes: event.target.value })}
               rows={3}
@@ -123,10 +132,19 @@ export function PlanEditDialog({
           </div>
         </div>
         <DialogFooter className="gap-2">
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button
+            variant="outline"
+            className="border-[#E8E0D0] text-[#0B1B2B] hover:bg-[#FBF6EC] hover:text-[#0B1B2B]"
+            onClick={() => onOpenChange(false)}
+          >
             取消
           </Button>
-          <Button variant="outline" onClick={onSave} disabled={isSubmitting}>
+          <Button
+            variant="outline"
+            className="border-[#E8E0D0] text-[#0B1B2B] hover:bg-[#FBF6EC] hover:text-[#0B1B2B]"
+            onClick={onSave}
+            disabled={isSubmitting}
+          >
             {isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
             保存
           </Button>

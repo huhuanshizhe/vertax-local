@@ -117,6 +117,29 @@ export function createChatModel(opts?: {
   });
 }
 
+/** Plain chat (no response_format). Thinking off. */
+export async function chatText(opts: {
+  system?: string;
+  user: string;
+  temperature?: number;
+  timeout?: number;
+  maxTokens?: number;
+  model?: string;
+}): Promise<string> {
+  const model = createChatModel({
+    thinking: false,
+    temperature: opts.temperature ?? 0.3,
+    timeout: opts.timeout ?? 120_000,
+    maxTokens: opts.maxTokens ?? 4096,
+    model: opts.model,
+  });
+  const messages = [];
+  if (opts.system?.trim()) messages.push(new SystemMessage(opts.system));
+  messages.push(new HumanMessage(opts.user));
+  const res = await model.invoke(messages);
+  return messageContentToText(res.content).trim();
+}
+
 /**
  * Call chat with DashScope/OpenAI response_format=json_schema (strict).
  * Root schema must be an object. Thinking is forced off.

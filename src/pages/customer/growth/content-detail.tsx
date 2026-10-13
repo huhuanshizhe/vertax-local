@@ -77,6 +77,33 @@ function CollapsibleSection({
   );
 }
 
+function FieldCopyButton({
+  value,
+  label,
+  disabled,
+}: {
+  value: string;
+  label: string;
+  disabled?: boolean;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon"
+      className="h-7 w-7 shrink-0 text-slate-400 hover:bg-[#F5F0E8] hover:text-[#0B1B2B]"
+      disabled={disabled || !value.trim()}
+      aria-label={`复制${label}`}
+      title={`复制${label}`}
+      onClick={() => {
+        void navigator.clipboard.writeText(value).then(() => toast.success(`${label}已复制`));
+      }}
+    >
+      <Copy className="h-3.5 w-3.5" aria-hidden />
+    </Button>
+  );
+}
+
 export default function GrowthContentDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -239,7 +266,7 @@ export default function GrowthContentDetailPage() {
       const saved = await optimizeGrowthContentGeo(id);
       setContent(saved);
       setGeoVersion(saved.geo_version || "");
-      toast.success("GEO 简版已重新生成");
+      toast.success("GEO摘要已重新生成");
       await loadSeoScore(id);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "GEO 优化失败");
@@ -281,10 +308,6 @@ export default function GrowthContentDetailPage() {
     }
   }
 
-  function copyText(value: string, label: string) {
-    void navigator.clipboard.writeText(value).then(() => toast.success(`${label}已复制`));
-  }
-
   if (!id) {
     return <div className="p-6 text-sm text-muted-foreground">无效的内容 ID</div>;
   }
@@ -300,7 +323,7 @@ export default function GrowthContentDetailPage() {
 
   return (
     <div className="-mt-4 space-y-0 pb-8 lg:-mt-5">
-      {isAiBusy ? <AiLoadingOverlay message={isOptimizingGeo ? "AI正在生成GEO" : "AI正在优化SEO"} /> : null}
+      {isAiBusy ? <AiLoadingOverlay message={isOptimizingGeo ? "AI正在生成GEO摘要" : "AI正在优化SEO"} /> : null}
 
       <header
         className="sticky -top-4 z-30 overflow-hidden rounded-b-xl border border-t-0 border-[#1E3348]/60 text-white shadow-[0_12px_32px_-20px_rgba(11,27,43,0.45)] lg:-top-5"
@@ -331,7 +354,7 @@ export default function GrowthContentDetailPage() {
             <div className="flex flex-wrap items-center gap-2 lg:shrink-0">
             <Button
               variant="outline"
-              className="border-white/20 bg-white/5 text-white hover:bg-white/10"
+              className="border-white/20 bg-white/5 text-white hover:bg-white/10 hover:text-white"
               onClick={() => setPreviewOpen(true)}
             >
               <Eye className="mr-2 h-4 w-4" />
@@ -339,7 +362,7 @@ export default function GrowthContentDetailPage() {
             </Button>
             <Button
               variant="outline"
-              className="border-red-300/30 bg-red-500/10 text-red-100 hover:bg-red-500/20"
+              className="border-red-300/30 bg-red-500/10 text-red-100 hover:bg-red-500/20 hover:text-red-50"
               onClick={() => setDeleteOpen(true)}
               disabled={isDeleting}
             >
@@ -350,7 +373,7 @@ export default function GrowthContentDetailPage() {
               <>
                 <Button
                   variant="outline"
-                  className="border-white/20 bg-white/5 text-white hover:bg-white/10"
+                  className="border-white/20 bg-white/5 text-white hover:bg-white/10 hover:text-white"
                   onClick={() => void handleSave(false)}
                   disabled={isSaving || isLoading}
                 >
@@ -359,7 +382,7 @@ export default function GrowthContentDetailPage() {
                 </Button>
                 <Button
                   variant="outline"
-                  className="border-white/20 bg-white/5 text-white hover:bg-white/10"
+                  className="border-white/20 bg-white/5 text-white hover:bg-white/10 hover:text-white"
                   onClick={() => void handleSave(true)}
                   disabled={isSaving || isLoading}
                 >
@@ -393,16 +416,25 @@ export default function GrowthContentDetailPage() {
             <>
               <div className="rounded-[28px] border border-[#EDE4D4] bg-[#FFFCF7] p-5 space-y-4">
                 <div className="space-y-2">
-                  <Label htmlFor="content-title">标题</Label>
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="content-title">标题</Label>
+                    <FieldCopyButton value={title} label="标题" />
+                  </div>
                   <Input id="content-title" value={title} onChange={(event) => setTitle(event.target.value)} />
                 </div>
                 <div className="grid gap-4 md:grid-cols-2">
                   <div className="space-y-2">
-                    <Label htmlFor="content-slug">Slug</Label>
+                    <div className="flex items-center justify-between gap-2">
+                      <Label htmlFor="content-slug">Slug</Label>
+                      <FieldCopyButton value={slug} label="Slug" />
+                    </div>
                     <Input id="content-slug" value={slug} onChange={(event) => setSlug(event.target.value)} />
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor="content-keywords">关键词（逗号分隔）</Label>
+                    <div className="flex items-center justify-between gap-2">
+                      <Label htmlFor="content-keywords">关键词（逗号分隔）</Label>
+                      <FieldCopyButton value={keywordsText} label="关键词" />
+                    </div>
                     <Input
                       id="content-keywords"
                       value={keywordsText}
@@ -417,7 +449,8 @@ export default function GrowthContentDetailPage() {
                   <Label htmlFor="content-body" className="text-base font-medium text-[#0B1B2B]">
                     正文内容
                   </Label>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <FieldCopyButton value={body} label="正文" />
                     <Button
                       type="button"
                       variant="outline"
@@ -440,7 +473,10 @@ export default function GrowthContentDetailPage() {
               </div>
 
               <div className="rounded-[28px] border border-[#EDE4D4] bg-white p-5 space-y-2">
-                <Label htmlFor="content-excerpt">摘要</Label>
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="content-excerpt">摘要</Label>
+                  <FieldCopyButton value={excerpt} label="摘要" />
+                </div>
                 <Textarea
                   id="content-excerpt"
                   rows={3}
@@ -468,20 +504,26 @@ export default function GrowthContentDetailPage() {
               >
                 <div className="space-y-4">
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <Label htmlFor="meta-title">Meta Title</Label>
-                      <span className={cn("text-xs", metaTitle.length > 60 ? "text-amber-600" : "text-slate-400")}>
-                        {metaTitle.length}/60
-                      </span>
+                      <div className="flex items-center gap-1">
+                        <span className={cn("text-xs", metaTitle.length > 100 ? "text-amber-600" : "text-slate-400")}>
+                          {metaTitle.length}/100
+                        </span>
+                        <FieldCopyButton value={metaTitle} label="Meta Title" />
+                      </div>
                     </div>
                     <Input id="meta-title" value={metaTitle} onChange={(event) => setMetaTitle(event.target.value)} />
                   </div>
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <Label htmlFor="meta-description">Meta Description</Label>
-                      <span className={cn("text-xs", metaDescription.length > 160 ? "text-amber-600" : "text-slate-400")}>
-                        {metaDescription.length}/160
-                      </span>
+                      <div className="flex items-center gap-1">
+                        <span className={cn("text-xs", metaDescription.length > 200 ? "text-amber-600" : "text-slate-400")}>
+                          {metaDescription.length}/200
+                        </span>
+                        <FieldCopyButton value={metaDescription} label="Meta Description" />
+                      </div>
                     </div>
                     <Textarea
                       id="meta-description"
@@ -494,15 +536,12 @@ export default function GrowthContentDetailPage() {
               </CollapsibleSection>
 
               <CollapsibleSection
-                title="GEO 简版"
+                title="GEO摘要"
                 open={expanded.geo}
                 onToggle={() => toggleSection("geo")}
                 action={
-                  <div className="flex gap-2">
-                    <Button variant="ghost" size="sm" onClick={() => copyText(geoVersion, "GEO 简版")} disabled={!geoVersion}>
-                      <Copy className="mr-2 h-4 w-4" />
-                      复制
-                    </Button>
+                  <div className="flex items-center gap-1.5">
+                    <FieldCopyButton value={geoVersion} label="GEO摘要" />
                     <Button
                       variant="outline"
                       size="sm"
@@ -519,7 +558,7 @@ export default function GrowthContentDetailPage() {
                   className="min-h-[240px] text-sm leading-relaxed"
                   value={geoVersion}
                   onChange={(event) => setGeoVersion(event.target.value)}
-                  placeholder="供 AI 引擎引用的 GEO 简版文本"
+                  placeholder="供 AI 引擎引用的 GEO摘要文本"
                 />
               </CollapsibleSection>
 
@@ -527,12 +566,7 @@ export default function GrowthContentDetailPage() {
                 title="FAQPage JSON-LD"
                 open={expanded.schema}
                 onToggle={() => toggleSection("schema")}
-                action={
-                  <Button variant="ghost" size="sm" onClick={() => copyText(schemaText, "JSON-LD")}>
-                    <Copy className="mr-2 h-4 w-4" />
-                    复制
-                  </Button>
-                }
+                action={<FieldCopyButton value={schemaText} label="JSON-LD" />}
               >
                 <Textarea
                   className="min-h-[240px] font-mono text-xs"
@@ -554,12 +588,6 @@ export default function GrowthContentDetailPage() {
               framework={framework}
             />
             <ContentPlanContextCard planTitle={content?.plan_title} plan={plan} />
-            {geoVersion ? (
-              <div className="rounded-[28px] border border-[#EDE4D4] bg-[#FFFCF7] p-4">
-                <p className="text-xs font-medium uppercase tracking-wide text-[#9A7B2E]">GEO 预览</p>
-                <p className="mt-2 line-clamp-6 text-xs leading-relaxed text-slate-600">{geoVersion}</p>
-              </div>
-            ) : null}
           </div>
         </div>
       </div>
@@ -583,11 +611,11 @@ export default function GrowthContentDetailPage() {
 
       <GrowthConfirmDialog
         open={regenerateConfirm !== null}
-        title={regenerateConfirm === "meta" ? "确认优化 Meta" : "确认重新生成 GEO"}
+        title={regenerateConfirm === "meta" ? "确认优化 Meta" : "确认重新生成 GEO摘要"}
         message={
           regenerateConfirm === "meta"
             ? "将基于当前正文内容重新生成 Meta Title、Meta Description 和关键词，现有 SEO 设置将被覆盖。"
-            : "将基于当前正文内容重新生成 GEO 简版，现有 GEO 内容将被覆盖。"
+            : "将基于当前正文内容重新生成 GEO摘要，现有内容将被覆盖。"
         }
         confirmText={regenerateConfirm === "meta" ? "确认优化" : "确认重新生成"}
         cancelText="再想想"

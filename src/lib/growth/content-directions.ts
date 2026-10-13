@@ -44,13 +44,42 @@ export function filterDirectionsByRole(items: ContentMapItem[], personaRef: stri
   return items.filter((item) => item.targetRole === ref);
 }
 
+const FUNNEL_ZH: Record<string, string> = {
+  TOFU: "认知阶段",
+  MOFU: "考虑阶段",
+  BOFU: "决策阶段",
+};
+
+const CONTENT_TYPE_ZH: Record<string, string> = {
+  BuyingGuide: "采购指南",
+  Whitepaper: "白皮书",
+  FAQ: "常见问答",
+  Comparison: "对比评测",
+  CaseStudy: "案例研究",
+  TechnicalDoc: "技术文档",
+};
+
+function funnelLabelZh(funnel?: string | null): string {
+  const key = String(funnel || "").trim();
+  if (!key) return "";
+  return FUNNEL_ZH[key.toUpperCase()] || key;
+}
+
+function contentTypeLabelZh(type?: string | null): string {
+  const key = String(type || "").trim();
+  if (!key) return "";
+  return CONTENT_TYPE_ZH[key] || key;
+}
+
 export function formatDirectionLabel(item: ContentMapItem): string {
-  const parts = [item.title, item.funnel, item.pillar].filter(Boolean);
+  const parts = [item.title, funnelLabelZh(item.funnel), item.pillar].filter(Boolean);
   return parts.join(" · ");
 }
 
 export function formatDirectionMeta(item: ContentMapItem): string {
-  return [item.type, item.funnel, item.pillar].filter(Boolean).join(" · ");
+  return [contentTypeLabelZh(item.type), funnelLabelZh(item.funnel), item.pillar]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 export function formatDirectionShortLabel(item: ContentMapItem, maxTitleLength = 52): string {

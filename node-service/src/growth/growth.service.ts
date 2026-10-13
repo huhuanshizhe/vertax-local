@@ -2,11 +2,18 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { Response } from 'express';
-import { badRequest, notFound } from '../common/errors.js';
+import { badGateway, badRequest, notFound, serviceUnavailable } from '../common/errors.js';
 import { nowIso, parseJson, toJson } from '../common/json.js';
 import { getDb, schema } from '../db/index.js';
 import { JobsService } from '../queue/jobs.service.js';
 import { JOB_NAMES } from '../queue/queue.constants.js';
+import {
+  generateContentFieldsFromPlan,
+  optimizeGeoText,
+  optimizeSeoMetaFields,
+} from './content-generate.js';
+import { generatePlanFromPersona, generatePlanFromSelection } from './plan-generate.js';
+import { scoreSeo } from './seo-scoring.js';
 import { syncTopicClusterFromKnowledge } from './topic-sync.js';
 
 const PROFILE_KEY = 'default';
@@ -319,8 +326,25 @@ export class GrowthService {
       .orderBy(desc(schema.contentPlans.updatedAt))
       .limit(query.limit || 100)
       .all();
+
+    const counts = new Map<string, number>();
+    if (rows.length) {
+      const countRows = db
+        .select({
+          planId: schema.growthContents.planId,
+          c: sql<number>`count(*)`,
+        })
+        .from(schema.growthContents)
+        .where(and(isNull(schema.growthContents.deletedAt), sql`${schema.growthContents.planId} is not null`))
+        .groupBy(schema.growthContents.planId)
+        .all();
+      for (const row of countRows) {
+        if (row.planId) counts.set(row.planId, Number(row.c) || 0);
+      }
+    }
+
     return {
-      items: rows.map((p) => this.mapPlan(p)),
+      items: rows.map((p) => this.mapPlan(p, counts.get(p.id) || 0)),
       total: rows.length,
     };
   }
@@ -411,33 +435,66 @@ export class GrowthService {
     return { deleted: true };
   }
 
-  generatePlan(_body: Record<string, unknown>) {
-    return this.createPlan({
-      title: `AI 规划 ${new Date().toLocaleDateString('zh-CN')}`,
-      intent: 'informational',
-      status: 'draft',
-    });
+  private mapPlanGenerateError(err: unknown): never {
+    const message = err instanceof Error ? err.message : String(err);
+    if (/未配置 OPENAI_API_KEY|LLM API key/i.test(message)) {
+      serviceUnavailable(message);
+    }
+    if (/invalid JSON|JSON/i.test(message) && /llm|parse|schema/i.test(message)) {
+      badGateway('LLM returned invalid JSON');
+    }
+    badRequest(message);
   }
 
-  planFromPersona(body: Record<string, unknown>) {
-    return this.createPlan({
-      title: String(body.title || 'Persona 规划'),
-      target_persona_ref: body.persona_ref,
-      intent: 'informational',
-      status: 'draft',
-    });
+  async generatePlan(body: Record<string, unknown>) {
+    try {
+      const fields = await generatePlanFromSelection({
+        persona_ref: String(body.persona_ref || ''),
+        topic_item_id: String(body.topic_item_id || ''),
+      });
+      return this.createPlan(fields);
+    } catch (err) {
+      this.mapPlanGenerateError(err);
+    }
+  }
+
+  async planFromPersona(body: Record<string, unknown>) {
+    try {
+      const fields = await generatePlanFromPersona(String(body.persona_ref || ''));
+      return this.createPlan(fields);
+    } catch (err) {
+      this.mapPlanGenerateError(err);
+    }
   }
 
   contentStats() {
     const db = getDb();
-    const total = db.select({ c: sql<number>`count(*)` }).from(schema.growthContents).where(isNull(schema.growthContents.deletedAt)).get()?.c ?? 0;
-    const published =
+    const base = isNull(schema.growthContents.deletedAt);
+    const countByStatus = (status: string) =>
+      Number(
+        db
+          .select({ c: sql<number>`count(*)` })
+          .from(schema.growthContents)
+          .where(and(base, eq(schema.growthContents.status, status)))
+          .get()?.c ?? 0,
+      );
+    const draft = countByStatus('draft');
+    const ready = countByStatus('ready');
+    const published = countByStatus('published');
+    const ai = Number(
       db
         .select({ c: sql<number>`count(*)` })
         .from(schema.growthContents)
-        .where(and(isNull(schema.growthContents.deletedAt), eq(schema.growthContents.status, 'published')))
-        .get()?.c ?? 0;
-    return { total: Number(total), published: Number(published), draft: Number(total) - Number(published) };
+        .where(and(base, eq(schema.growthContents.generatedBy, 'ai')))
+        .get()?.c ?? 0,
+    );
+    return {
+      total: draft + ready + published,
+      draft,
+      ready,
+      published,
+      ai,
+    };
   }
 
   listContents(query: { status?: string; plan_id?: string; limit?: number }) {
@@ -547,47 +604,80 @@ export class GrowthService {
     return { deleted: body.ids?.length || 0 };
   }
 
-  generateFromPlan(planId: string) {
-    const plan = this.getPlan(planId);
-    return this.createContent({
-      title: plan.title,
-      plan_id: planId,
-      status: 'draft',
-      generated_by: 'plan',
-      content: `# ${plan.title}\n\n待生成正文…`,
-    });
+  private mapContentGenerateError(err: unknown): never {
+    const message = err instanceof Error ? err.message : String(err);
+    if (/plan not found|content not found/i.test(message)) notFound(message);
+    if (/未配置 OPENAI_API_KEY|LLM API key/i.test(message)) serviceUnavailable(message);
+    if (/ready status/i.test(message)) badRequest(message);
+    if (/invalid JSON|JSON/i.test(message) && /llm|parse|schema/i.test(message)) {
+      badGateway('LLM returned invalid JSON');
+    }
+    badRequest(message);
+  }
+
+  async generateFromPlan(planId: string) {
+    try {
+      const fields = await generateContentFieldsFromPlan(planId);
+      return this.createContent(fields);
+    } catch (err) {
+      this.mapContentGenerateError(err);
+    }
   }
 
   seoScore(contentId: string) {
     const c = this.getContent(contentId);
-    const len = (c.content || '').length;
-    return {
-      score: Math.min(100, Math.round(len / 50)),
-      checks: [{ id: 'length', label: '正文长度', passed: len > 300, message: len > 300 ? '长度充足' : '正文偏短' }],
-    };
+    return scoreSeo({
+      meta_title: c.meta_title,
+      meta_description: c.meta_description,
+      content: c.content,
+      keywords: Array.isArray(c.keywords) ? c.keywords.map(String) : [],
+      schema_json: c.schema_json && typeof c.schema_json === 'object' ? (c.schema_json as Record<string, unknown>) : null,
+      geo_version: c.geo_version,
+    });
   }
 
-  optimizeGeo(contentId: string) {
-    const c = this.getContent(contentId);
-    getDb()
-      .update(schema.growthContents)
-      .set({ geoVersion: `${c.content || ''}\n\n<!-- GEO optimized -->`, updatedAt: nowIso() })
-      .where(eq(schema.growthContents.id, contentId))
-      .run();
-    return this.getContent(contentId);
+  async optimizeGeo(contentId: string) {
+    try {
+      const c = this.getContent(contentId);
+      if (!c.content?.trim()) badRequest('content not found or empty');
+      const geoVersion = await optimizeGeoText(c.content);
+      getDb()
+        .update(schema.growthContents)
+        .set({ geoVersion, updatedAt: nowIso() })
+        .where(eq(schema.growthContents.id, contentId))
+        .run();
+      return this.getContent(contentId);
+    } catch (err) {
+      this.mapContentGenerateError(err);
+    }
   }
 
-  optimizeSeoMeta(contentId: string) {
-    const c = this.getContent(contentId);
-    getDb()
-      .update(schema.growthContents)
-      .set({
-        metaTitle: c.meta_title || c.title,
-        metaDescription: c.meta_description || c.excerpt || c.title,
-        updatedAt: nowIso(),
-      })
-      .where(eq(schema.growthContents.id, contentId))
-      .run();
-    return this.getContent(contentId);
+  async optimizeSeoMeta(contentId: string) {
+    try {
+      const c = this.getContent(contentId);
+      if (!c.content?.trim()) badRequest('content not found or empty');
+      const keywords = Array.isArray(c.keywords) ? c.keywords.map(String) : [];
+      const keyword = keywords[0] || c.title;
+      const meta = await optimizeSeoMetaFields({
+        keyword,
+        meta_title: c.meta_title || '',
+        meta_description: c.meta_description || '',
+        article_excerpt: c.content.slice(0, 2000),
+        fallback_keywords: keywords,
+      });
+      getDb()
+        .update(schema.growthContents)
+        .set({
+          metaTitle: meta.meta_title,
+          metaDescription: meta.meta_description,
+          keywords: toJson(meta.keywords),
+          updatedAt: nowIso(),
+        })
+        .where(eq(schema.growthContents.id, contentId))
+        .run();
+      return this.getContent(contentId);
+    } catch (err) {
+      this.mapContentGenerateError(err);
+    }
   }
 }

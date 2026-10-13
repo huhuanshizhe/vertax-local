@@ -1,6 +1,7 @@
 "use client";
 
 import { Loader2, Sparkles } from "lucide-react";
+import { Link } from "react-router-dom";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -78,7 +79,7 @@ export function ContentCreateDialog({
         </DialogHeader>
         <div className="space-y-4 py-2">
           <p className="text-sm text-slate-500">
-            选择内容规划作为起点，AI 将基于规划生成正文、SEO Meta 与 GEO 简版。
+            选择内容规划作为起点，AI 将基于规划生成正文、SEO Meta 与 GEO摘要。
           </p>
           <div className="space-y-2">
             <Label className="text-slate-600">选择内容规划</Label>
@@ -109,8 +110,16 @@ export function ContentCreateDialog({
               </SelectContent>
             </Select>
             {readyPlans.length === 0 ? (
-              <p className="text-xs text-amber-700">
-                暂无就绪的内容规划，请先在内容规划中创建并设为「就绪」状态。
+              <p className="text-xs leading-relaxed text-amber-700">
+                暂无就绪的内容规划。请先到{" "}
+                <Link
+                  to="/customer/growth/plans"
+                  className="font-medium text-[#9A7B2E] underline underline-offset-2 hover:text-[#7A6120]"
+                  onClick={() => onOpenChange(false)}
+                >
+                  内容规划
+                </Link>{" "}
+                生成规划，编辑后点击「保存并提交就绪」。
               </p>
             ) : null}
           </div>

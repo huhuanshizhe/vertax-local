@@ -29,9 +29,9 @@ export function ContentPreviewDialog({
 }: ContentPreviewDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">
+      <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto text-[#0B1B2B]">
         <DialogHeader>
-          <DialogTitle>内容预览</DialogTitle>
+          <DialogTitle className="text-[#0B1B2B]">内容预览</DialogTitle>
         </DialogHeader>
         <div className="space-y-4">
           <div className="rounded-2xl border border-[#EDE4D4] bg-[#FFFCF7] p-5">

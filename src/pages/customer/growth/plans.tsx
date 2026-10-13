@@ -223,7 +223,6 @@ export default function GrowthPlansPage() {
         layer="战术层"
         title="内容规划"
         description="结合目标客户角色与主题集群内容方向，生成可执行的 SEO 内容施工图纸。"
-        motto="规划越清晰，内容越像战略，而不是堆字。"
         icon={ClipboardList}
         stats={[
           { label: "全部规划", value: planStats.total },
@@ -290,17 +289,21 @@ export default function GrowthPlansPage() {
                       <div className="mt-1 text-sm text-muted-foreground">
                         {plan.target_keywords.join(" · ") || "未设置关键词"}
                       </div>
-                      <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500">
-                        <span>{INTENT_LABELS[plan.intent] || plan.intent}</span>
-                        {plan.target_persona_ref ? (
-                          <span className="text-[#8B6F2E]">
-                            目标客户：{resolveBuyerPersonaLabel(buyerPersonas, plan.target_persona_ref)}
+                      <div className="mt-1 space-y-1 text-xs text-slate-500">
+                        <div className="flex flex-wrap gap-x-3 gap-y-1">
+                          <span>
+                            搜索意图：{INTENT_LABELS[plan.intent] || plan.intent}
                           </span>
-                        ) : null}
+                          {plan.target_persona_ref ? (
+                            <span className="text-[#8B6F2E]">
+                              目标客户：{resolveBuyerPersonaLabel(buyerPersonas, plan.target_persona_ref)}
+                            </span>
+                          ) : null}
+                        </div>
                         {direction ? (
-                          <span className="min-w-0 max-w-full truncate" title={direction.title}>
+                          <p className="min-w-0 break-words whitespace-normal leading-snug" title={direction.title}>
                             内容方向：{formatDirectionShortLabel(direction)}
-                          </span>
+                          </p>
                         ) : null}
                       </div>
                     </div>
