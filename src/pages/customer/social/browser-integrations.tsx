@@ -85,13 +85,13 @@ export default function SocialBrowserIntegrationsPage() {
   const hadSessionCacheRef = useRef(Boolean(bootCache));
 
   const profileMetaMap = useMemo(() => {
-    const map = new Map<string, { isOpen: boolean; cdpPort: number | null }>();
+    const map = new Map<string, { name: string; isOpen: boolean; cdpPort: number | null }>();
     for (const p of profiles) {
       const port =
         p.remoteDebuggingPort != null && Number(p.remoteDebuggingPort) > 0
           ? Number(p.remoteDebuggingPort)
           : null;
-      map.set(p.id, { isOpen: Boolean(p.isOpen), cdpPort: port });
+      map.set(p.id, { name: p.name, isOpen: Boolean(p.isOpen), cdpPort: port });
     }
     return map;
   }, [profiles]);
@@ -325,11 +325,7 @@ export default function SocialBrowserIntegrationsPage() {
         setGroupDetail(detail);
         return;
       }
-      const profile = profiles.find((p) => p.id === profileId);
-      const detail = await upsertBrowserBinding(activeGroupId, platform, {
-        profileId,
-        profileName: profile?.name || profileId,
-      });
+      const detail = await upsertBrowserBinding(activeGroupId, platform, { profileId });
       setGroupDetail(detail);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "绑定失败");
@@ -596,7 +592,9 @@ export default function SocialBrowserIntegrationsPage() {
                 const isOpen = Boolean(profileMeta?.isOpen);
                 const cdpPort = profileMeta?.cdpPort ?? null;
                 const busy = busyMap[plat.id];
-                const displayName = binding?.accountName || binding?.profileName || null;
+                // Name comes from live FPB list by profileId; SQLite only stores id.
+                const liveProfileName = profileMeta?.name || null;
+                const displayName = binding?.accountName || liveProfileName || null;
 
                 return (
                   <div
@@ -626,7 +624,9 @@ export default function SocialBrowserIntegrationsPage() {
                     <div className="min-w-0 flex-1 text-xs text-slate-400">
                       {connected ? (
                         <div className="space-y-0.5">
-                          {binding?.profileName ? <div>Profile {binding.profileName}</div> : null}
+                          {liveProfileName || profileId ? (
+                            <div>Profile {liveProfileName || profileId}</div>
+                          ) : null}
                           {binding?.lastCheckedAt ? (
                             <div>最后检查 {formatLastCheckedAt(binding.lastCheckedAt)}</div>
                           ) : null}

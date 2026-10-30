@@ -41,8 +41,8 @@ if not exist "%ROOT_NODE_MODULES%" (
     echo [1/4] Root dependencies OK
 )
 
-REM Tauri 开发跑的是 node-service/dist，不是 nest --watch。
-REM 源码比 dist 新（或缺失）时自动 pnpm run build:node；FORCE_NODE_BUILD=1 强制编；SKIP_NODE_BUILD=1 跳过。
+REM Tauri loads node-service/dist (not nest --watch). Rebuild when src newer or missing.
+REM FORCE_NODE_BUILD=1 force rebuild; SKIP_NODE_BUILD=1 skip. Compiles tsc only (no web-dist copy).
 echo [2/4] Checking node-service dist ^(vs src^)...
 call node "%PROJECT_DIR%scripts\ensure-node-service-dist.mjs"
 if errorlevel 1 (

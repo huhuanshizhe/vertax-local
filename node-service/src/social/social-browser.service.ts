@@ -301,6 +301,9 @@ export class SocialBrowserService {
 
   async listProfiles() {
     const client = this.createFpbClient();
+    // @woosau/fingerprint-browser-control YunLoginBrowser.listProfiles()
+    // → YunLogin API: shopseriallist + shopdetaillist（id/name）
+    // Name is live-only; SQLite bindings store profileId, not a name snapshot.
     const { profiles, total } = await client.listProfiles();
     const enriched = await Promise.all(
       profiles.map(async (p) => {
@@ -409,7 +412,7 @@ export class SocialBrowserService {
     if (!group) notFound('分组不存在');
     const profileId = String(body.profileId || '').trim();
     if (!profileId) badRequest('请选择 profile');
-    const profileName = String(body.profileName || '').trim() || profileId;
+    // Only profileId is authoritative; profileName column kept nullable for legacy rows, not updated.
     const now = nowIso();
     const existing = getDb()
       .select()
@@ -423,7 +426,7 @@ export class SocialBrowserService {
         .update(schema.socialBrowserBinding)
         .set({
           profileId,
-          profileName,
+          profileName: null,
           // 换 profile 后视为未连接，需重新 login
           connected: existing.profileId === profileId ? existing.connected : false,
           accountName: existing.profileId === profileId ? existing.accountName : null,
@@ -440,7 +443,7 @@ export class SocialBrowserService {
           groupId,
           platform,
           profileId,
-          profileName,
+          profileName: null,
           connected: false,
           accountName: null,
           accountMeta: '{}',
@@ -652,6 +655,42 @@ export class SocialBrowserService {
     };
   }
 
+  /** Parse last JSON object from opencli stdout (whole blob or last JSONL line). */
+  private parseOpencliStdoutJson(stdout: string): unknown | null {
+    const text = String(stdout || '').trim();
+    if (!text) return null;
+    try {
+      return JSON.parse(text);
+    } catch {
+      const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const line = lines[i]!;
+        if (!line.startsWith('{') && !line.startsWith('[')) continue;
+        try {
+          return JSON.parse(line);
+        } catch {
+          /* continue */
+        }
+      }
+    }
+    return null;
+  }
+
+  /**
+   * opencli 2.x wraps payloads as `{ ok, data: {...} }`; 1.x was flat.
+   * Unwrap so callers read identity/publish fields from the inner object.
+   */
+  private unwrapOpencliPayload(raw: unknown): Record<string, unknown> | null {
+    const row = Array.isArray(raw) ? raw[0] : raw;
+    if (!row || typeof row !== 'object') return null;
+    const obj = row as Record<string, unknown>;
+    if (obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data)) {
+      const inner = obj.data as Record<string, unknown>;
+      return { ...inner, ok: obj.ok ?? inner.ok };
+    }
+    return obj;
+  }
+
   private parseOpencliPublishResult(stdout: string): {
     success: boolean;
     status?: string;
@@ -659,31 +698,14 @@ export class SocialBrowserService {
     postId?: string | null;
     message?: string;
   } {
-    const text = String(stdout || '').trim();
-    let data: unknown = null;
-    try {
-      data = JSON.parse(text);
-    } catch {
-      const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-      for (let i = lines.length - 1; i >= 0; i--) {
-        const line = lines[i]!;
-        if (!line.startsWith('{') && !line.startsWith('[')) continue;
-        try {
-          data = JSON.parse(line);
-          break;
-        } catch {
-          /* continue */
-        }
-      }
+    const raw = this.parseOpencliStdoutJson(stdout);
+    if (!raw) {
+      return { success: false, message: String(stdout || '').trim().slice(0, 500) || 'opencli 无输出' };
     }
-    if (!data) {
-      return { success: false, message: text.slice(0, 500) || 'opencli 无输出' };
-    }
-    const row = Array.isArray(data) ? data[0] : data;
-    if (!row || typeof row !== 'object') {
+    const obj = this.unwrapOpencliPayload(raw);
+    if (!obj) {
       return { success: false, message: '无法解析 opencli 发布结果' };
     }
-    const obj = row as Record<string, unknown>;
     const status = String(obj.status || '').toLowerCase();
     const url = obj.url != null ? String(obj.url) : null;
     const postId =
@@ -699,7 +721,8 @@ export class SocialBrowserService {
       status === 'dry-run' ||
       status === 'dry_run' ||
       status === 'dryrun' ||
-      Boolean(url && status !== 'failed' && status !== 'error');
+      Boolean(url && status !== 'failed' && status !== 'error') ||
+      (obj.ok === true && status !== 'failed' && status !== 'error');
     return { success, status: status || undefined, url, postId };
   }
 
@@ -842,43 +865,38 @@ export class SocialBrowserService {
     message?: string;
   } {
     const text = String(stdout || '').trim();
-    // try JSON lines / whole JSON
-    let data: unknown = null;
-    try {
-      data = JSON.parse(text);
-    } catch {
-      const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-      for (let i = lines.length - 1; i >= 0; i--) {
-        try {
-          data = JSON.parse(lines[i]!);
-          break;
-        } catch {
-          /* continue */
-        }
-      }
-    }
-    if (!data) {
+    const raw = this.parseOpencliStdoutJson(text);
+    if (!raw) {
       return { connected: false, accountName: null, meta: {}, message: text.slice(0, 500) || 'opencli 无输出' };
     }
-    const row = Array.isArray(data) ? data[0] : data;
-    if (!row || typeof row !== 'object') {
+    const obj = this.unwrapOpencliPayload(raw);
+    if (!obj) {
       return { connected: false, accountName: null, meta: {}, message: '无法解析 opencli 结果' };
     }
-    const obj = row as Record<string, unknown>;
     const loggedIn = obj.logged_in === true || obj.loggedIn === true || obj.ok === true;
-    const accountName =
-      (obj.name as string) ||
-      (obj.username as string) ||
-      (obj.nickname as string) ||
-      (obj.screen_name as string) ||
-      (obj.vanity as string) ||
-      (obj.public_id as string) ||
-      (obj.user_id as string) ||
-      (obj.id as string) ||
-      null;
+    // Prefer handle fields over display `name` (name often scrapes UI chrome like「账号菜单」).
+    const pick = (...keys: string[]) => {
+      for (const key of keys) {
+        const v = obj[key];
+        if (v == null) continue;
+        const s = String(v).trim();
+        if (s) return s;
+      }
+      return null;
+    };
+    const accountName = pick(
+      'username',
+      'nickname',
+      'screen_name',
+      'vanity',
+      'public_id',
+      'name',
+      'user_id',
+      'id',
+    );
     return {
       connected: Boolean(loggedIn || accountName),
-      accountName: accountName ? String(accountName) : null,
+      accountName,
       meta: obj,
     };
   }
@@ -907,11 +925,15 @@ export class SocialBrowserService {
         badRequest(detail.slice(0, 800));
       }
       const now = nowIso();
+      // Keep previous accountName if opencli says connected but returned no identity fields.
+      const nextAccountName =
+        parsed.accountName ||
+        (parsed.connected ? binding.accountName || null : null);
       getDb()
         .update(schema.socialBrowserBinding)
         .set({
           connected: parsed.connected,
-          accountName: parsed.accountName,
+          accountName: nextAccountName,
           accountMeta: toJson(parsed.meta),
           lastCheckedAt: now,
           updatedAt: now,

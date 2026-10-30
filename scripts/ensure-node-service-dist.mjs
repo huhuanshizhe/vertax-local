@@ -97,7 +97,7 @@ if (!check.needed) {
 }
 
 console.log(`[ensure-node-dist] build — ${check.reason}`);
-const r = spawnSync('pnpm', ['run', 'build:node'], {
+const r = spawnSync('pnpm', ['--dir', 'node-service', 'build'], {
   cwd: root,
   stdio: 'inherit',
   shell: true,
