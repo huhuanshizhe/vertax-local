@@ -111,7 +111,7 @@ const nodeApp = path.join(appDir, "node-service");
 console.log("[assemble] pnpm deploy --prod → resources/app/node-service");
 const deploy = spawnSync(
   "pnpm",
-  ["--filter", "vertax-node-service", "deploy", "--prod", "--legacy", nodeApp],
+  ["--filter", "vertax-node-service", "deploy", "--prod", nodeApp],
   { cwd: root, stdio: "inherit", shell: true },
 );
 if ((deploy.status ?? 1) !== 0) {

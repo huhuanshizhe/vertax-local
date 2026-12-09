@@ -2,6 +2,8 @@ packages:
   - "."
   - "node-service"
 
+injectWorkspacePackages: true
+
 allowBuilds:
   esbuild: true
   msw: true
