@@ -764,36 +764,37 @@ export class KbService {
     return { deleted: true, ids, count: ids.length };
   }
 
-  deleteDocument(id: string) {
+  async deleteDocument(id: string) {
     const db = getDb();
     if (!db.select().from(schema.kbDocuments).where(eq(schema.kbDocuments.id, id)).get()) notFound('资料不存在');
+    await this.jobs.cancelByDocumentId(id);
     this.rag.deleteByDocumentId(id);
     db.delete(schema.kbChunks).where(eq(schema.kbChunks.documentId, id)).run();
     db.delete(schema.kbDocuments).where(eq(schema.kbDocuments.id, id)).run();
     return { deleted: true };
   }
 
-  batchDeleteDocuments(body: { document_ids?: string[] }) {
+  async batchDeleteDocuments(body: { document_ids?: string[] }) {
     const ids = body.document_ids || [];
-    for (const id of ids) this.deleteDocument(id);
+    for (const id of ids) await this.deleteDocument(id);
     return { deleted: ids.length };
   }
 
-  deleteGroup(groupId: string) {
+  async deleteGroup(groupId: string) {
     if (!groupId) badRequest('group_id 不能为空');
     const db = getDb();
     if (!db.select().from(schema.kbGroups).where(eq(schema.kbGroups.id, groupId)).get()) {
       notFound('Group not found');
     }
     const docs = db.select().from(schema.kbDocuments).where(eq(schema.kbDocuments.groupId, groupId)).all();
-    for (const d of docs) this.deleteDocument(d.id);
+    for (const d of docs) await this.deleteDocument(d.id);
     db.delete(schema.kbGroups).where(eq(schema.kbGroups.id, groupId)).run();
     return { deleted: true, group_id: groupId };
   }
 
-  deleteItems(body: { document_ids?: string[]; group_ids?: string[] }) {
-    for (const id of body.document_ids || []) this.deleteDocument(id);
-    for (const id of body.group_ids || []) this.deleteGroup(id);
+  async deleteItems(body: { document_ids?: string[]; group_ids?: string[] }) {
+    for (const id of body.document_ids || []) await this.deleteDocument(id);
+    for (const id of body.group_ids || []) await this.deleteGroup(id);
     return { deleted: (body.document_ids?.length || 0) + (body.group_ids?.length || 0) };
   }
 

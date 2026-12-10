@@ -1,7 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
-import { DEFAULT_QUEUE_NAME, isQueueDisabled, type JobName } from './queue.constants.js';
+import { DEFAULT_QUEUE_NAME, JOB_NAMES, isQueueDisabled, type JobName } from './queue.constants.js';
 
 @Injectable()
 export class JobsService {
@@ -45,5 +45,25 @@ export class JobsService {
     if (!this.queue || isQueueDisabled()) return { drained: true };
     await this.queue.drain(true);
     return { drained: true };
+  }
+
+  /**
+   * 移除指定文档仍在排队（waiting/delayed）的 KB 解析、证据抽取任务。
+   * active 任务不强行中断，由 worker 端 missing_document 兜底跳过。
+   */
+  async cancelByDocumentId(documentId: string): Promise<number> {
+    if (!this.queue || isQueueDisabled() || !documentId) return 0;
+    const KB_JOBS = new Set<string>([JOB_NAMES.KB_PARSE, JOB_NAMES.KB_EVIDENCE]);
+    let removed = 0;
+    for (const getter of ['getWaiting', 'getDelayed'] as const) {
+      const jobs = await this.queue[getter]();
+      for (const job of jobs) {
+        if (!KB_JOBS.has(job.name)) continue;
+        if (String(job.data?.documentId || '') !== documentId) continue;
+        await job.remove();
+        removed += 1;
+      }
+    }
+    return removed;
   }
 }

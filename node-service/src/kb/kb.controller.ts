@@ -18,6 +18,7 @@ import type { Response } from 'express';
 import { createReadStream, existsSync } from 'node:fs';
 import path from 'node:path';
 import { notFound } from '../common/errors.js';
+import { fixMultipartText } from '../common/multipart.js';
 import { KbService } from './kb.service.js';
 
 @Controller('/api/kb')
@@ -60,6 +61,8 @@ export class KbController {
     @UploadedFile() file: { originalname: string; mimetype: string; size: number; buffer?: Buffer; path?: string },
     @Body() body: Record<string, string>,
   ) {
+    if (file) file.originalname = fixMultipartText(file.originalname) ?? file.originalname;
+    if (body?.title) body.title = fixMultipartText(body.title) ?? body.title;
     return this.service.saveUpload(file, body);
   }
 

@@ -87,6 +87,10 @@ mustExist(
   path.join(root, "portable", "ffmpeg", "bin", "ffmpeg.exe"),
   "portable/ffmpeg/bin/ffmpeg.exe",
 );
+mustExist(
+  path.join(root, "portable", "lib", "sqlite-vec", "vec0.dll"),
+  "portable/lib/sqlite-vec/vec0.dll",
+);
 
 // Refresh runtime folders only (keep vertax.exe / build artifacts)
 for (const name of ["portable", "workspace", "app", "resources"]) {

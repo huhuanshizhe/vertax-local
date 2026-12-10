@@ -17,6 +17,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { badRequest } from '../common/errors.js';
+import { fixMultipartText } from '../common/multipart.js';
 import { SocialBrowserService } from './social-browser.service.js';
 import { SocialService } from './social.service.js';
 
@@ -175,6 +176,8 @@ export class SocialController {
     @Body() body: { title?: string },
   ) {
     if (!file?.buffer?.length) badRequest('未收到上传文件');
+    if (file) file.originalname = fixMultipartText(file.originalname) ?? file.originalname;
+    if (body?.title) body.title = fixMultipartText(body.title) ?? body.title;
     return this.service.uploadSocialAsset({
       fileName: file.originalname || 'upload.bin',
       contentType: file.mimetype,
@@ -292,6 +295,7 @@ export class SocialController {
     @UploadedFile()
     file: { originalname?: string; mimetype?: string; size?: number; buffer?: Buffer },
   ) {
+    if (file) file.originalname = fixMultipartText(file.originalname) ?? file.originalname;
     return this.service.parseUploadedFile(file || {});
   }
 

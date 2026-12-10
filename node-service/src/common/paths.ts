@@ -99,3 +99,9 @@ export function getFfmpegExe(): string {
   }
   return exe;
 }
+
+/** `portable/lib/sqlite-vec/vec0.(dll|so)` —— sqlite-vec 可加载扩展（可选，缺失则 RAG 降级内存余弦）。 */
+export function getSqliteVecExt(): string {
+  const name = process.platform === 'win32' ? 'vec0.dll' : 'vec0.so';
+  return join(getPortableDir(), 'lib', 'sqlite-vec', name);
+}

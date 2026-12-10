@@ -1,5 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { existsSync } from 'node:fs';
 import { getSqlite } from '../db/index.js';
+import { getSqliteVecExt } from '../common/paths.js';
 import { parseJson, toJson } from '../common/json.js';
 import { embedQuery, embedTexts } from '../agent/llm.js';
 
@@ -73,8 +75,9 @@ export class RagService implements OnModuleInit {
     }
 
     try {
-      const ext = process.env.SQLITE_VEC_EXTENSION || process.env.SQLITE_VEC_PATH;
-      if (ext) {
+      let ext = (process.env.SQLITE_VEC_EXTENSION || process.env.SQLITE_VEC_PATH || '').trim();
+      if (!ext || !existsSync(ext)) ext = getSqliteVecExt();
+      if (existsSync(ext)) {
         sqlite.loadExtension(ext);
         sqlite.exec(
           `CREATE VIRTUAL TABLE IF NOT EXISTS ${VEC_TABLE} USING vec0(embedding float[${EMBEDDING_DIMS}]);`,
@@ -142,7 +145,7 @@ export class RagService implements OnModuleInit {
         }
         if (this.checkVec()) {
           try {
-            sqlite.prepare(`DELETE FROM ${VEC_TABLE} WHERE rowid = ?`).run(row.rowid);
+            sqlite.prepare(`DELETE FROM ${VEC_TABLE} WHERE rowid = ?`).run(BigInt(row.rowid));
           } catch {
             /* ignore */
           }
@@ -173,7 +176,7 @@ export class RagService implements OnModuleInit {
         sqlite.prepare(`UPDATE ${TABLE} SET text_embedding = ? WHERE rowid = ?`).run(blob, id);
         if (this.checkVec()) {
           try {
-            sqlite.prepare(`DELETE FROM ${VEC_TABLE} WHERE rowid = ?`).run(id);
+            sqlite.prepare(`DELETE FROM ${VEC_TABLE} WHERE rowid = ?`).run(BigInt(id));
           } catch {
             /* ignore */
           }
@@ -181,7 +184,7 @@ export class RagService implements OnModuleInit {
             // sqlite-vec typically accepts float32 blob via MATCH insert APIs; keep best-effort.
             sqlite
               .prepare(`INSERT INTO ${VEC_TABLE}(rowid, embedding) VALUES (?, ?)`)
-              .run(id, blob);
+              .run(BigInt(id), blob);
           } catch (err) {
             this.logger.debug(`vec insert skipped: ${String(err)}`);
           }
