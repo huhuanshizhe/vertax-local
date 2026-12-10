@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "com.vertax.local",
   "build": {
-    "beforeDevCommand": "pnpm run dev",
+    "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:3375",
-    "beforeBuildCommand": "pnpm run build:web",
+    "beforeBuildCommand": "npm run build:web",
     "frontendDist": "../web-dist"
   },
   "app": {

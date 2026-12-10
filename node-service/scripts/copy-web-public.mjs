@@ -12,7 +12,7 @@ const publicDir = path.join(nodeRoot, "public");
 
 const indexHtml = path.join(webDist, "index.html");
 if (!fs.existsSync(indexHtml)) {
-  console.error("[copy-web-public] missing web-dist/index.html — run pnpm run build:web first");
+  console.error("[copy-web-public] missing web-dist/index.html — run npm run build:web first");
   process.exit(1);
 }
 

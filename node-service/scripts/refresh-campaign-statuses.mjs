@@ -2,7 +2,7 @@
  * 一次性脚本：按 computeCampaignStatus 归置所有未删除活动的 status。
  *
  * 用法（在 node-service 目录）：
- *   pnpm exec tsx scripts/refresh-campaign-statuses.mjs
+ *   npx tsx scripts/refresh-campaign-statuses.mjs
  */
 import { config } from 'dotenv';
 import { resolve, dirname } from 'node:path';

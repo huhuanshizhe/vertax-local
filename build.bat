@@ -18,11 +18,9 @@ echo ================================
 
 cd /d "%PROJECT_DIR%"
 
-REM Avoid pnpm treating installs as --production during script deps checks.
-REM confirmModulesPurge=false in .npmrc / pnpm-workspace.yaml for pnpm 11 non-TTY.
+REM npm installs full deps (incl. Vite devDeps) by default; no --production flag.
 REM Do not set CI=true — it enables frozen-lockfile.
-REM assemble 的 `pnpm deploy --prod` 会把根 node_modules 记成无 devDependencies；
-REM 必须每次全量 install，否则下一步 vite build 会被卸掉。
+REM 每次全量 install，保证 devDeps（Vite 等）不被卸掉。
 set "NODE_ENV="
 
 echo [0/6] Cleaning leftover processes...
@@ -41,7 +39,7 @@ if !errorlevel! neq 0 (
 )
 
 echo [2/6] Installing root dependencies ^(full, incl. Vite^)...
-call pnpm install --prod=false
+call npm install
 if !errorlevel! neq 0 (
     echo Root dependency install failed
     pause
@@ -59,7 +57,7 @@ echo   - Found portable directory
 echo   - These will be packaged into %OUT_DIR%\resources\
 
 echo [4/6] Running web build...
-call pnpm run build:web
+call npm run build:web
 if !errorlevel! neq 0 (
     echo Web build failed
     pause
@@ -67,7 +65,7 @@ if !errorlevel! neq 0 (
 )
 
 echo [5/6] Building node-service + copying web-dist to public...
-call pnpm run build:node
+call npm run build:node
 if !errorlevel! neq 0 (
     echo Node service build failed
     pause
@@ -76,7 +74,7 @@ if !errorlevel! neq 0 (
 
 echo [6/6] Running tauri build + assemble release...
 set "CARGO_TARGET_DIR=%PROJECT_DIR%src-tauri\target"
-call pnpm exec tauri build --no-bundle
+call npx tauri build --no-bundle
 if !errorlevel! neq 0 (
     echo tauri build failed
     pause

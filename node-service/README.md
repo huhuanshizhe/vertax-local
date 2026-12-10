@@ -2,7 +2,7 @@
 
 NestJS 本地业务 API + queue worker +（生产）ServeStatic SPA。
 
-属于仓库根 **pnpm workspace** 成员：只在仓库根执行一次 `pnpm install`，不要在本目录单独 install。
+属于仓库根 **npm workspaces** 成员：只在仓库根执行一次 `npm install`，不要在本目录单独 install。
 
 运行时 Node：优先 `portable/node/node.exe`（与 `portable/python` 同级）；手测脚本经 `scripts/vertax-node-runtime-env.bat` 注入。
 
@@ -10,7 +10,7 @@ NestJS 本地业务 API + queue worker +（生产）ServeStatic SPA。
 
 ```bat
 REM 仓库根
-pnpm install
+npm install
 start-service-node.bat      REM API :18900
 start-service-worker.bat    REM queue worker（队列 default）
 ```
@@ -18,8 +18,8 @@ start-service-worker.bat    REM queue worker（队列 default）
 或：
 
 ```bash
-pnpm --dir node-service dev
-pnpm --dir node-service dev:worker
+npm --prefix node-service run dev
+npm --prefix node-service run dev:worker
 ```
 
 ## 生产
@@ -29,9 +29,9 @@ pnpm --dir node-service dev:worker
 打包前：
 
 ```bash
-pnpm run build:web
+npm run build:web
 # copy web-dist → node-service/public（assemble 脚本应包含）
-pnpm run build:node
+npm run build:node
 ```
 
 ## Schema
@@ -39,7 +39,7 @@ pnpm run build:node
 Drizzle + drizzle-kit。迁移在 `drizzle/`（由 Alembic e1 + z3 逐条翻译）。
 
 ```bash
-pnpm --dir node-service db:migrate
+npm --prefix node-service run db:migrate
 ```
 
 启动时 `runMigrations()` 自动 upgrade；**勿**对生产库 `drizzle-kit push`。

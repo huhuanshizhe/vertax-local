@@ -65,16 +65,16 @@ vertax.exe (Tauri)
 ## 运行与开发
 
 ```
-pnpm install
-pnpm run db:migrate
+npm install
+npm run db:migrate
 start-dev.bat          # Vite + tauri:dev
-pnpm run dev           # 仅 Vite
+npm run dev           # 仅 Vite
 start-service-node.bat # Nest API
 start-service-worker.bat
 build.bat              # 生产包
 ```
 
-包管理：**pnpm@11.2.2**。
+包管理：**npm**（workspaces 双包：根 + `node-service`，锁文件 `package-lock.json`）。
 
 ## 编码规范
 

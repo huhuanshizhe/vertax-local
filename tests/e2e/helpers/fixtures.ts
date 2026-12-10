@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 
 function repoRoot(): string {
   const cwd = process.cwd();
-  if (existsSync(join(cwd, "pnpm-workspace.yaml"))) return cwd;
+  if (existsSync(join(cwd, "portable")) || existsSync(join(cwd, "package-lock.json"))) return cwd;
   return resolve(cwd, "..");
 }
 

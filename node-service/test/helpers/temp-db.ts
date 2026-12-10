@@ -18,10 +18,14 @@ export type TempDbHandle = {
 /** Resolve repo root (parent of node-service) for VERTAX_APP_ROOT / workspace. */
 export function resolveRepoRoot(): string {
   const cwd = process.cwd();
-  if (existsSync(join(cwd, 'pnpm-workspace.yaml'))) return cwd;
+  if (isRepoRoot(cwd)) return cwd;
   const parent = resolve(cwd, '..');
-  if (existsSync(join(parent, 'pnpm-workspace.yaml'))) return parent;
+  if (isRepoRoot(parent)) return parent;
   return parent;
+}
+
+function isRepoRoot(dir: string): boolean {
+  return existsSync(join(dir, 'portable')) || existsSync(join(dir, 'package-lock.json'));
 }
 
 /** Load OPENAI/LLM keys from repo `.env.local` if present (does not override existing env). */

@@ -17,13 +17,13 @@ Prod: Nest (:3375) SPA + /api 同源
 
 ## 开发
 
-前置：Node 20+、pnpm 9+、Rust（rustc/cargo）、Windows。
+前置：Node 20+（推荐 24）、npm 10+、Rust（rustc/cargo）、Windows。
 
 ```bat
 :: 可选：从旧 Electron 项目复制 .env.local
 copy ..\vertax-local\.env.local .env.local
 
-pnpm install
+npm install
 start-dev.bat
 ```
 
@@ -56,11 +56,11 @@ build.bat
 流程：
 
 0. `build-clean.bat` 清理 `release/`、`web-dist/`、`node-service/dist`
-1. 必要时 `pnpm install`
+1. 必要时 `npm install`
 2. 检查 `portable/`
-3. `pnpm run build:web`
-4. `pnpm run build:node`
-5. `pnpm exec tauri build --no-bundle` + `scripts/assemble-release.mjs`
+3. `npm run build:web`
+4. `npm run build:node`
+5. `npx tauri build --no-bundle` + `scripts/assemble-release.mjs`
 
 产物（Tauri 默认目录）：
 

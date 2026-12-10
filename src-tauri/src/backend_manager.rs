@@ -157,7 +157,7 @@ impl BackendManager {
 
         let backend_ready_timeout_ms: u64 = env_nonempty(&["BACKEND_READY_TIMEOUT_MS"])
             .and_then(|v| v.parse().ok())
-            .unwrap_or(120_000);
+            .unwrap_or(180_000);
 
         let mut processes = HashMap::new();
         for name in SERVICE_NAMES {
@@ -1095,7 +1095,7 @@ impl BackendManager {
             let main_js = node_service_dir.join("dist").join("main.js");
             if !main_js.is_file() {
                 anyhow::bail!(
-                    "node-service dist missing: {} (run pnpm --dir node-service build)",
+                    "node-service dist missing: {} (run npm --prefix node-service run build)",
                     main_js.display()
                 );
             }

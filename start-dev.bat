@@ -30,8 +30,8 @@ if exist "%PROJECT_DIR%portable\node\node.exe" (
 )
 
 if not exist "%ROOT_NODE_MODULES%" (
-    echo [1/4] Installing dependencies ^(pnpm install^)...
-    call pnpm install
+    echo [1/4] Installing dependencies ^(npm install^)...
+    call npm install
     if errorlevel 1 (
         echo Dependency install failed
         pause
@@ -69,7 +69,7 @@ for /f "tokens=5" %%a in ('netstat -ano ^| findstr :3375 ^| findstr LISTENING 2^
 echo [4/4] Starting Vite + Tauri ^(壳层拉起 Redis / Nest :18900 / queue worker^)...
 REM Background cmd inherits current directory (already PROJECT_DIR).
 start "" /b cmd /c "set DESKTOP_START_PATH=%START_PATH%&& set APP_PORT=%APP_PORT%&& set APP_HOST=%APP_HOST%&& set PATH=%PATH%&& node scripts\wait-and-start.mjs"
-call pnpm exec vite --host %APP_HOST% --port %APP_PORT%
+call npx vite --host %APP_HOST% --port %APP_PORT%
 
 set "EXIT_CODE=%ERRORLEVEL%"
 endlocal & exit /b %EXIT_CODE%

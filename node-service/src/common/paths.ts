@@ -27,16 +27,21 @@ export function getAppRoot(): string {
   // 生产务必由壳注入 VERTAX_APP_ROOT（`<exe>/resources`）。
   // esbuild 单文件入口在 dist/main.js 时，相对 import.meta.url 的深度会变，故优先 cwd。
   const fromCwd = resolve(process.cwd(), '..');
-  if (existsSync(join(fromCwd, 'pnpm-workspace.yaml')) || existsSync(join(fromCwd, 'portable'))) {
+  if (isRepoRoot(fromCwd)) {
     return fromCwd;
   }
   const here = dirname(fileURLToPath(import.meta.url));
   for (const candidate of [resolve(here, '../..'), resolve(here, '../../..'), fromCwd]) {
-    if (existsSync(join(candidate, 'pnpm-workspace.yaml')) || existsSync(join(candidate, 'portable'))) {
+    if (isRepoRoot(candidate)) {
       return candidate;
     }
   }
   return fromCwd;
+}
+
+/** 仓库根标志：`portable/` 资源目录（根独有）或 npm 锁文件。 */
+function isRepoRoot(dir: string): boolean {
+  return existsSync(join(dir, 'portable')) || existsSync(join(dir, 'package-lock.json'));
 }
 
 /** Python `get_data_dir()` → `<app_root>/data` */

@@ -3,10 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "workspaces": [
+    "node-service"
+  ],
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 3375",
     "dev:web": "vite --port 3375",
-    "build": "pnpm run build:web && pnpm run build:node",
+    "build": "npm run build:web && npm run build:node",
     "build:web": "vite build",
     "copy:web-public": "node node-service/scripts/copy-web-public.mjs",
     "tauri": "tauri",
@@ -15,28 +18,26 @@
     "tauri:build:nsis": "tauri build && node scripts/assemble-release.mjs",
     "package:desktop": "build.bat",
     "lint": "eslint",
-    "db:migrate": "pnpm --dir node-service db:migrate",
-    "db:migrate:status": "pnpm --dir node-service exec drizzle-kit check --config=drizzle.config.ts",
-    "dev:node": "pnpm --dir node-service dev",
-    "dev:worker": "pnpm --dir node-service dev:worker",
-    "build:node": "pnpm --dir node-service build && pnpm run copy:web-public",
-    "test:node": "pnpm --dir node-service test",
-    "test:node:e2e": "pnpm --dir node-service test:e2e",
-    "test:node:e2e:pipeline": "pnpm --dir node-service test:e2e:pipeline",
+    "db:migrate": "npm --prefix node-service run db:migrate",
+    "db:migrate:status": "npm --prefix node-service exec drizzle-kit check --config=drizzle.config.ts",
+    "dev:node": "npm --prefix node-service run dev",
+    "dev:worker": "npm --prefix node-service run dev:worker",
+    "build:node": "npm --prefix node-service run build && npm run copy:web-public",
+    "test:node": "npm --prefix node-service run test",
+    "test:node:e2e": "npm --prefix node-service run test:e2e",
+    "test:node:e2e:pipeline": "npm --prefix node-service run test:e2e:pipeline",
     "test:e2e": "playwright test",
     "test:all": "node scripts/run-test-stack.mjs",
     "opencli": "opencli",
     "opencli:doctor": "opencli doctor"
   },
-  "packageManager": "pnpm@11.2.2",
   "engines": {
-    "node": ">=20",
-    "pnpm": ">=9"
+    "node": ">=20"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.5.0",
-    "@tauri-apps/plugin-deep-link": "^2.4.0",
-    "@tauri-apps/plugin-opener": "^2.4.0",
+    "@tauri-apps/api": "2.11.1",
+    "@tauri-apps/plugin-deep-link": "2.4.10",
+    "@tauri-apps/plugin-opener": "2.5.5",
     "dotenv": "^17.4.2",
     "react-datepicker": "^9.1.0"
   },

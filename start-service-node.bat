@@ -10,9 +10,9 @@ if errorlevel 1 (
 
 if not exist "%~dp0node_modules\" (
   echo [workspace] installing dependencies at repo root...
-  call pnpm install
+  call npm install
   if errorlevel 1 exit /b 1
 )
 
 echo [node-service] starting API on port %PORT% with %NODE_EXE%
-call pnpm --dir node-service run dev
+call npm --prefix node-service run dev

@@ -44,7 +44,7 @@ if exist "%NODE_PUBLIC_DIR%" (
     rmdir /s /q "%NODE_PUBLIC_DIR%"
 )
 
-echo Cleaning build/ (pnpm deploy staging)...
+echo Cleaning build/ (build staging)...
 if exist "%BUILD_DIR%" (
     rmdir /s /q "%BUILD_DIR%"
 )

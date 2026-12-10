@@ -13,10 +13,10 @@
  *       web-dist/              ← legacy path reference
  *     resources/               ← splash/shutdown
  *
- * Nest: tsc → dist/ + `pnpm deploy --prod` 直接打到 resources/app/node-service
- *（勿再 robocopy/fs.cpSync 二次拷贝：pnpm 符号链接会被拷成指向 build/ 的绝对链接）。
+ * Nest: tsc → dist/，再把后端 prod 依赖在目标目录直接 `npm install --omit=dev`
+ * 装成扁平实体 node_modules（npm workspaces，无符号链接，可随绿色包压缩分发）。
  *
- * Prereq: `pnpm run build:web`, `pnpm run build:node` (tsc + copy public).
+ * Prereq: `npm run build:web`, `npm run build:node` (tsc + copy public).
  * Env vars are embedded into vertax.exe at build time — do not ship .env.local.
  */
 import fs from "node:fs";
@@ -76,7 +76,7 @@ const appDir = path.join(resourcesDir, "app");
 
 console.log(`[assemble] output (Tauri default): ${outDir}`);
 mustExist(exeSrc, "vertax.exe (run tauri build first)");
-mustExist(path.join(nodeService, "dist", "main.js"), "node-service/dist/main.js (run pnpm build:node)");
+mustExist(path.join(nodeService, "dist", "main.js"), "node-service/dist/main.js (run build:node)");
 mustExist(path.join(nodeService, "dist", "worker.js"), "node-service/dist/worker.js");
 mustExist(path.join(webDist, "index.html"), "web-dist/index.html (run build:web)");
 mustExist(path.join(nodeService, "drizzle", "meta", "_journal.json"), "node-service/drizzle");
@@ -106,29 +106,45 @@ if (fs.existsSync(workspaceSkillsSrc)) {
   console.warn("[assemble] WARNING: workspace/skills/ missing, skipped");
 }
 
-// Deploy Nest prod package in-place (keeps pnpm links self-contained under destination).
+// ── Deploy Nest prod package: flat entity node_modules in the target dir ──
 const nodeApp = path.join(appDir, "node-service");
-console.log("[assemble] pnpm deploy --prod → resources/app/node-service");
-const deploy = spawnSync(
-  "pnpm",
-  ["--filter", "vertax-node-service", "deploy", "--prod", nodeApp],
-  { cwd: root, stdio: "inherit", shell: true },
-);
-if ((deploy.status ?? 1) !== 0) {
-  throw new Error(`[assemble] pnpm deploy failed (${deploy.status})`);
-}
-mustExist(
-  path.join(nodeApp, "node_modules", "reflect-metadata"),
-  "deployed reflect-metadata (prod node_modules)",
-);
-mustExist(path.join(nodeApp, "node_modules", "ioredis"), "deployed ioredis");
-// agent/rag-subagent、tools 直接 import zod；漏声明会导致生产 ERR_MODULE_NOT_FOUND
-mustExist(path.join(nodeApp, "node_modules", "zod"), "deployed zod");
-mustExist(path.join(nodeApp, "dist", "main.js"), "deployed dist/main.js");
-mustExist(path.join(nodeApp, "dist", "worker.js"), "deployed dist/worker.js");
-mustExist(path.join(nodeApp, "drizzle", "meta", "_journal.json"), "deployed drizzle");
+fs.mkdirSync(nodeApp, { recursive: true });
 
-// Strip non-runtime dirs from deploy output
+console.log("[assemble] copy node-service runtime artifacts → app/node-service");
+for (const dir of ["dist", "drizzle"]) {
+  copyTree(path.join(nodeService, dir), path.join(nodeApp, dir));
+}
+fs.copyFileSync(
+  path.join(nodeService, "package.json"),
+  path.join(nodeApp, "package.json"),
+);
+
+console.log("[assemble] npm install --omit=dev → app/node-service/node_modules");
+const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
+const install = spawnSync(
+  npmCmd,
+  ["install", "--omit=dev", "--no-audit", "--no-fund", "--no-package-lock"],
+  { cwd: nodeApp, stdio: "inherit", shell: true },
+);
+if ((install.status ?? 1) !== 0) {
+  throw new Error(`[assemble] prod npm install failed (${install.status})`);
+}
+
+// 关键 prod 实体必须就位（漏声明会导致生产 ERR_MODULE_NOT_FOUND）
+mustExist(path.join(nodeApp, "node_modules", "reflect-metadata"), "prod reflect-metadata");
+mustExist(path.join(nodeApp, "node_modules", "ioredis"), "prod ioredis");
+mustExist(path.join(nodeApp, "node_modules", "zod"), "prod zod");
+mustExist(path.join(nodeApp, "node_modules", "drizzle-orm"), "prod drizzle-orm");
+mustExist(path.join(nodeApp, "node_modules", "better-sqlite3"), "prod better-sqlite3");
+mustExist(path.join(nodeApp, "node_modules", "sharp"), "prod sharp");
+mustExist(path.join(nodeApp, "node_modules", "bullmq"), "prod bullmq");
+mustExist(path.join(nodeApp, "node_modules", "@nestjs/bullmq"), "prod @nestjs/bullmq");
+mustExist(path.join(nodeApp, "node_modules", "@woosau/opencli"), "prod @woosau/opencli");
+mustExist(path.join(nodeApp, "dist", "main.js"), "prod dist/main.js");
+mustExist(path.join(nodeApp, "dist", "worker.js"), "prod dist/worker.js");
+mustExist(path.join(nodeApp, "drizzle", "meta", "_journal.json"), "prod drizzle");
+
+// Strip non-runtime dirs from the deploy output
 for (const name of ["src", "test", "scripts", "data", "dist-bundle"]) {
   const p = path.join(nodeApp, name);
   if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
@@ -165,6 +181,26 @@ const checks = [
     path.join(appDir, "node-service", "node_modules", "ioredis"),
   ],
   [
+    "resources/app/node-service/node_modules/drizzle-orm",
+    path.join(appDir, "node-service", "node_modules", "drizzle-orm"),
+  ],
+  [
+    "resources/app/node-service/node_modules/better-sqlite3",
+    path.join(appDir, "node-service", "node_modules", "better-sqlite3"),
+  ],
+  [
+    "resources/app/node-service/node_modules/sharp",
+    path.join(appDir, "node-service", "node_modules", "sharp"),
+  ],
+  [
+    "resources/app/node-service/node_modules/@nestjs/bullmq",
+    path.join(appDir, "node-service", "node_modules", "@nestjs/bullmq"),
+  ],
+  [
+    "resources/app/node-service/node_modules/@woosau/opencli",
+    path.join(appDir, "node-service", "node_modules", "@woosau/opencli"),
+  ],
+  [
     "resources/app/node-service/drizzle/meta/_journal.json",
     path.join(appDir, "node-service", "drizzle", "meta", "_journal.json"),
   ],
@@ -177,26 +213,10 @@ for (const [label, p] of checks) {
   }
 }
 
-// Guard: top-level deps must not be absolute symlinks escaping the package (broken green pack).
-for (const name of ["bullmq", "ioredis", "better-sqlite3", "@nestjs/core"]) {
-  const link = path.join(nodeApp, "node_modules", name);
-  if (!fs.existsSync(link)) continue;
-  const st = fs.lstatSync(link);
-  if (st.isSymbolicLink()) {
-    const target = fs.readlinkSync(link);
-    const abs = path.isAbsolute(target) ? target : path.resolve(path.dirname(link), target);
-    if (!abs.startsWith(nodeApp)) {
-      throw new Error(
-        `[assemble] ${name} symlink escapes package (points to ${abs}). Deploy must be in-place.`,
-      );
-    }
-  }
-}
-
 console.log("");
 console.log("[assemble] Package layout:");
 console.log(`  ${outDir}\\vertax.exe`);
 console.log(`  ${outDir}\\resources\\portable\\`);
 console.log(`  ${outDir}\\resources\\workspace\\skills\\`);
-console.log(`  ${outDir}\\resources\\app\\node-service\\  (tsc dist + pnpm deploy node_modules)`);
+console.log(`  ${outDir}\\resources\\app\\node-service\\  (tsc dist + prod flat node_modules)`);
 console.log("Env is embedded in vertax.exe at build time — no .env.local needed in the green pack.");

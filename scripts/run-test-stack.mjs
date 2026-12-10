@@ -236,11 +236,11 @@ async function main() {
   log(`sqlite ${dbPath}`);
 
   // Migrate via node-service helper (uses DATABASE_URL)
-  run('pnpm', ['--dir', 'node-service', 'exec', 'tsx', 'scripts/run-migrate.mjs'], stackEnv);
+  run('npm', ['--prefix', 'node-service', 'exec', 'tsx', 'scripts/run-migrate.mjs'], stackEnv);
 
   // 1) Unit tests (Nest down) — may write radar/outreach rows into the shared file
   log('phase: unit tests');
-  run('pnpm', ['--dir', 'node-service', 'test'], { ...stackEnv, VERTAX_DISABLE_QUEUE: '1' });
+  run('npm', ['--prefix', 'node-service', 'run', 'test'], { ...stackEnv, VERTAX_DISABLE_QUEUE: '1' });
 
   // Reset SQLite after unit tests so Nest scanners don't flood BullMQ with leftover jobs.
   // API e2e + Playwright still share one clean temp DB (same path).
@@ -253,7 +253,7 @@ async function main() {
       /* ignore */
     }
   }
-  run('pnpm', ['--dir', 'node-service', 'exec', 'tsx', 'scripts/run-migrate.mjs'], stackEnv);
+  run('npm', ['--prefix', 'node-service', 'exec', 'tsx', 'scripts/run-migrate.mjs'], stackEnv);
 
   // 2) Redis + Nest + worker + Vite
   await ensureRedis(redisUrl);
@@ -271,7 +271,7 @@ async function main() {
   const mainJs = join(NODE_SERVICE, 'dist', 'main.js');
   const workerJs = join(NODE_SERVICE, 'dist', 'worker.js');
   log('building node-service (preserve env fix)…');
-  run('pnpm', ['--dir', 'node-service', 'run', 'build'], runtimeEnv);
+  run('npm', ['--prefix', 'node-service', 'run', 'build'], runtimeEnv);
 
   freePort(Number(nestPort));
   freePort(Number(uiPort));
@@ -280,7 +280,7 @@ async function main() {
   spawnBg(process.execPath, [mainJs], runtimeEnv, 'nest');
   spawnBg(process.execPath, [workerJs], runtimeEnv, 'worker');
   spawnBg(
-    process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
+    process.platform === 'win32' ? 'npm.cmd' : 'npm',
     ['exec', 'vite', '--host', '127.0.0.1', '--port', String(uiPort)],
     runtimeEnv,
     'vite',
@@ -293,8 +293,8 @@ async function main() {
   // 3) Pipeline API e2e against external Nest (seeds shared DB)
   log('phase: pipeline API e2e');
   run(
-    'pnpm',
-    ['--dir', 'node-service', 'run', 'test:e2e:pipeline'],
+    'npm',
+    ['--prefix', 'node-service', 'run', 'test:e2e:pipeline'],
     {
       ...runtimeEnv,
       VERTAX_STACK_EXTERNAL: '1',
@@ -334,7 +334,7 @@ async function main() {
     log(`clear PLAYWRIGHT_BROWSERS_PATH=${process.env.PLAYWRIGHT_BROWSERS_PATH}`);
     delete process.env.PLAYWRIGHT_BROWSERS_PATH;
   }
-  run('pnpm', ['exec', 'playwright', 'test', '--project=ui-fullstack'], runtimeEnv);
+  run('npm', ['exec', 'playwright', 'test', '--project=ui-fullstack'], runtimeEnv);
 
   exitCode = 0;
   log('ALL GREEN');

@@ -20,7 +20,7 @@
 - `layouts/CustomerLayout.tsx`：侧栏 + `LicenseModuleGuard`
 - `config/nav.ts`：导航文案与分组（总览 / 核心业务 / 企业资产）
 
-开发：`pnpm run dev` → Vite `:3375`。构建：`vite build` → `web-dist/`。
+开发：`npm run dev` → Vite `:3375`。构建：`vite build` → `web-dist/`。
 
 ## 对外接口（页面路由）
 

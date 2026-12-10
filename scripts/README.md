@@ -10,7 +10,7 @@
 |------|------|----------|
 | `app-env.mjs` | UI 主机/端口（默认 `:3375` / `APP_PORT`）；`launchTauriDev()` | `vite.config.ts`、`wait-and-start.mjs` |
 | `wait-and-start.mjs` | 等 Vite 就绪后拉起 `tauri dev` | `start-dev.bat` |
-| `assemble-release.mjs` | 生产绿包组装 → `resources/`（Nest：`tsc` + `pnpm deploy --prod` 完整 `node_modules`） | `build.bat`、`pnpm tauri:build` |
+| `assemble-release.mjs` | 生产绿包组装 → `resources/`（Nest：`tsc` + npm 扁平 prod `node_modules`） | `build.bat`、`npm run tauri:build` |
 | `vertax-node-runtime-env.bat` | 手测 Nest / worker 注入 `VERTAX_*` + portable node | `start-service-node.bat` 等 |
 
 ## 数据 / 队列清理（Nest + SQLite + BullMQ）

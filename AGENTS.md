@@ -28,7 +28,7 @@ Windows desktop app for B2B lead acquisition（获客）. Embeds a React SPA and
 | Schedulers | `@nestjs/schedule` in Nest API + queue jobs |
 | Package | `build.bat` → Vite + `build:node` + `tauri build` + assemble |
 
-Package manager: **pnpm**（`packageManager` 已锁定）.
+Package manager: **npm**（workspaces 双包：根 + `node-service`，锁文件 `package-lock.json`）.
 
 ---
 
@@ -48,7 +48,7 @@ Deep:    vertax://account/login … (OAuth / desktop login)
 
 ensure data dir → Redis（除非 `DESKTOP_DISABLE_REDIS`）→ **Nest `node dist/main.js`**（生产 `PORT=3375`）→ wait `/health` → **BullMQ worker**（除非 `DESKTOP_DISABLE_WORKER`）.
 
-Schema：`pnpm run db:migrate`（drizzle-kit / `node-service`）；启动时 Nest `runMigrations()`。
+Schema：`npm run db:migrate`（drizzle-kit / `node-service`）；启动时 Nest `runMigrations()`。
 
 生产绿包根：`src-tauri/target/release/vertax.exe` + `resources/`（`VERTAX_APP_ROOT`）.
 
@@ -172,25 +172,25 @@ Do not commit `.env.local` or secrets.
 6. Respect task_settings / license gates in Nest jobs and UI.
 7. Changing desktop↔vertax.work contracts（login query params, redeem JSON, license `ext`）requires updating both repos.
 8. 新增 Rust IPC 命令：同步更新 `permissions/desktop-bridge.toml` + capability，否则生产 remote 页 invoke 会被 ACL 拒绝.
-9. Prefer `pnpm`；勿再引入 npm lockfile。依赖只在仓库根 `pnpm install`（workspace 含 `node-service`）。
+9. 包管理用 **npm**（workspaces 双包）；依赖只在仓库根 `npm install`，生成 `package-lock.json`，勿再切回 pnpm。
 
 ---
 
 ## Commands
 
 ```bash
-pnpm install               # workspace：根 + node-service，只需一次
+npm install               # workspace：根 + node-service，只需一次
 # copy .env.example → .env.local
-pnpm run db:migrate
+npm run db:migrate
 
 start-dev.bat              # Vite + tauri:dev（等端口）
-pnpm run dev               # Vite only
+npm run dev                # Vite only
 start-service-node.bat     # Nest API（开发 :18900）
 start-service-worker.bat   # BullMQ worker
 
 build.bat                  # full production package
-pnpm run build             # web-dist + node-service + copy public
-pnpm run test:all          # node unit + node e2e + Playwright
+npm run build              # web-dist + node-service + copy public
+npm run test:all           # node unit + node e2e + Playwright
 ```
 
 Health: 开发 UI `:3375`、API `:18900/health`；生产 UI+API 同源 `:3375/health`.
