@@ -7,6 +7,7 @@ import { badRequest, notFound } from '../common/errors.js';
 import { nowIso, parseJson, toJson } from '../common/json.js';
 import { getDataDir } from '../common/paths.js';
 import { getDb, getSqlite, schema } from '../db/index.js';
+import { chatText } from '../agent/llm.js';
 import { JobsService } from '../queue/jobs.service.js';
 import { JOB_NAMES } from '../queue/queue.constants.js';
 import { extractEvidencesForDocument } from './evidence-extractor.js';
@@ -400,6 +401,26 @@ export class KbService {
     return { document_id: documentId, summary_content: doc.summary_content };
   }
 
+  /**
+   * 基于正文生成一段客观中文摘要；返回空串/undefined 表示未产出（由调用方降级）。
+   * 正文过长时截断送 LLM，避免超出上下文。
+   */
+  private async generateSummary(title: string | null, text: string): Promise<string | undefined> {
+    const body = (text || '').trim().slice(0, 12000);
+    if (!body) return undefined;
+    const out = await chatText({
+      system:
+        '你是知识库文档总结助手。根据给定文档正文，输出一段简洁、客观的中文摘要（150-300字），' +
+        '概括文档主题、核心要点与主要结论；用连贯段落，不要分点列表、不要使用 markdown、' +
+        '不要补充原文没有的信息。',
+      user: `文档标题：${title?.trim() || '（无标题）'}\n\n正文：\n${body}`,
+      temperature: 0.3,
+      maxTokens: 600,
+      timeout: 120_000,
+    });
+    return out?.trim() || undefined;
+  }
+
   checkHash(body: { hash?: string }) {
     const hash = String(body.hash || '').trim();
     if (!hash) badRequest('hash 不能为空');
@@ -545,13 +566,27 @@ export class KbService {
       });
     }
 
-    // 与 Python KB 一致：parse/summarize/merge → done，整体 status → ready，证据进入 queued
+    // 生成 AI 总结（LLM 失败降级为 failed，不阻断解析入库）
+    let summaryContent: string | undefined;
+    let summarizeStatus: 'done' | 'failed' = 'done';
+    try {
+      summaryContent = await this.generateSummary(titlePatch || row.title, text);
+      if (!summaryContent) summarizeStatus = 'failed';
+    } catch (err) {
+      summarizeStatus = 'failed';
+      this.logger.warn(
+        `summarize ${documentId} failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    // 与 Python KB 一致：parse/merge → done，整体 status → ready，证据进入 queued
     db.update(schema.kbDocuments)
       .set({
         contentText: text,
         ...(titlePatch ? { title: titlePatch } : {}),
         parseStatus: 'done',
-        summarizeStatus: 'done',
+        summarizeStatus,
+        ...(summaryContent ? { summaryContent } : {}),
         mergeStatus: 'done',
         status: 'ready',
         progress: 1,
