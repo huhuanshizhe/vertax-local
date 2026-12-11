@@ -1,0 +1,777 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import {
+  AlertCircle,
+  ChevronLeft,
+  ChevronRight,
+  FileText,
+  Loader2,
+  Video,
+  X,
+} from "lucide-react";
+import {
+  getCalendar,
+  type SocialCampaign,
+  type GeneratedContent,
+  type CalendarData,
+} from "@/lib/social/python-client";
+import { GeneratedContentPreviewModal } from "@/components/social/generated-content-preview";
+import { PlatformIcon, PlatformIconRow } from "@/components/social/platform-icon";
+
+type ViewMode = "week" | "month" | "campaigns";
+
+const WEEKDAY_LABELS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+const HOUR_LABELS = Array.from({ length: 24 }, (_, i) => `${String(i).padStart(2, "0")}:00`);
+
+const CAMPAIGN_COLORS = [
+  "#D4AF37",
+  "#2563EB",
+  "#DC2626",
+  "#059669",
+  "#7C3AED",
+  "#EA580C",
+  "#0891B2",
+  "#BE185D",
+];
+
+const POPUP_SESSION_KEY = "calendar-campaign-popup";
+
+function getWeekStart(date: Date): Date {
+  const d = new Date(date);
+  const day = d.getDay();
+  const diff = d.getDate() - day + (day === 0 ? -6 : 1);
+  d.setDate(diff);
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
+function getWeekDays(weekStart: Date): Date[] {
+  return Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(weekStart);
+    d.setDate(d.getDate() + i);
+    return d;
+  });
+}
+
+function getMonthDays(year: number, month: number): Date[] {
+  const firstDay = new Date(year, month, 1);
+  const lastDay = new Date(year, month + 1, 0);
+  const startDay = firstDay.getDay();
+  const offset = startDay === 0 ? 6 : startDay - 1;
+  const days: Date[] = [];
+  for (let i = offset; i > 0; i--) {
+    const d = new Date(year, month, 1 - i);
+    days.push(d);
+  }
+  for (let i = 1; i <= lastDay.getDate(); i++) {
+    days.push(new Date(year, month, i));
+  }
+  const remaining = 42 - days.length;
+  for (let i = 1; i <= remaining; i++) {
+    days.push(new Date(year, month + 1, i));
+  }
+  return days;
+}
+
+function isSameDay(a: Date, b: Date): boolean {
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+function formatTime(date: Date): string {
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+function formatShortDate(date: Date): string {
+  return `${date.getMonth() + 1}/${date.getDate()}`;
+}
+
+function dayKey(d: Date): string {
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+
+function effectivePostDate(p: GeneratedContent): string | null {
+  return p.scheduledAt;
+}
+
+function truncateText(text: string | null | undefined, max = 100): string {
+  if (!text) return "";
+  return text.length > max ? text.slice(0, max) + "..." : text;
+}
+
+/* ========== CampaignCard ========== */
+
+function CampaignCard({ campaign, navigate }: { campaign: SocialCampaign; navigate: (p: string) => void }) {
+  return (
+    <button
+      onClick={() => navigate(`/customer/social/campaigns/${campaign.id}`)}
+      className="group flex w-full items-center gap-1 rounded border border-[#E8E0D0]/60 bg-white p-1 text-left transition-colors hover:border-[#D4AF37]/40 hover:bg-[#FFFCF5] cursor-pointer"
+      title={campaign.name}
+    >
+      {campaign.coverImage ? (
+        <img src={campaign.coverImage} alt="" className="h-4 w-5 shrink-0 rounded object-cover bg-slate-100" />
+      ) : (
+        <div className="h-4 w-5 shrink-0 rounded bg-gradient-to-br from-[#F0EDE6] to-[#E8E0D0]" />
+      )}
+      <span className="truncate text-[9px] font-medium leading-tight text-[#0B1B2B]">{campaign.name}</span>
+    </button>
+  );
+}
+
+/* ========== CampaignPopup: 浮框（不撑开格子，失焦关闭） ========== */
+
+interface CampaignPopupProps {
+  campaigns: SocialCampaign[];
+  navigate: (path: string) => void;
+  onClose: () => void;
+  anchorRef: React.RefObject<HTMLElement | null>;
+}
+
+function CampaignPopup({ campaigns, navigate, onClose, anchorRef }: CampaignPopupProps) {
+  const popupRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (
+        popupRef.current && !popupRef.current.contains(e.target as Node) &&
+        anchorRef.current && !anchorRef.current.contains(e.target as Node)
+      ) {
+        onClose();
+      }
+    };
+    const timer = setTimeout(() => document.addEventListener("mousedown", handleClickOutside), 50);
+    return () => { clearTimeout(timer); document.removeEventListener("mousedown", handleClickOutside); };
+  }, [onClose, anchorRef]);
+
+  return (
+    <div
+      ref={popupRef}
+      className="absolute z-50 w-[200px] rounded-lg border border-[#E8E0D0] bg-white shadow-[0_8px_24px_rgba(0,0,0,0.12)]"
+      style={{ top: "100%", left: 0, marginTop: 2 }}
+    >
+      <div className="max-h-[200px] overflow-y-auto p-1.5">
+        {campaigns.map((c) => (
+          <CampaignCard key={c.id} campaign={c} navigate={navigate} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ========== PostCard: 帖子小卡片 ========== */
+
+const CONTENT_TYPE_LABELS: Record<string, { label: string; icon: React.ReactNode; color: string; bgColor: string }> = {
+  image_post: {
+    label: "图文",
+    icon: <FileText size={12} className="text-blue-600" />,
+    color: "text-blue-600",
+    bgColor: "bg-blue-50",
+  },
+  video_post: {
+    label: "视频",
+    icon: <Video size={12} className="text-rose-600" />,
+    color: "text-rose-600",
+    bgColor: "bg-rose-50",
+  },
+};
+
+const PUBLISH_STATUS_STYLES = {
+  published: {
+    border: 'border-l-[5px] border-l-[#D4AF37]',
+    bg: 'bg-[#FFFDF5]',
+    dot: 'bg-[#22C55E]',
+  },
+  failed: {
+    border: 'border-l-[5px] border-l-[#EF4444]',
+    bg: 'bg-[#FFF5F5]',
+    dot: 'bg-[#EF4444]',
+  },
+} as const;
+
+function getPublishStatus(post: GeneratedContent) {
+  return PUBLISH_STATUS_STYLES[post.publishStatus as keyof typeof PUBLISH_STATUS_STYLES] ?? null;
+}
+
+function PostCard({ post, navigate, onPreview }: { post: GeneratedContent; navigate: (p: string) => void; onPreview?: () => void }) {
+  const typeInfo = CONTENT_TYPE_LABELS[post.contentType] || CONTENT_TYPE_LABELS.image_post;
+  const ps = getPublishStatus(post);
+  return (
+    <button
+      onClick={() => {
+        if (onPreview) onPreview();
+        else navigate(`/customer/social/campaigns/${post.campaignId || ""}`);
+      }}
+      className={`group flex w-full items-center gap-1 rounded border border-[#E8E0D0]/60 p-1 text-left transition-colors hover:border-[#D4AF37]/40 hover:bg-[#FFFCF5] cursor-pointer ${ps ? `${ps.border} ${ps.bg}` : 'bg-white'}`}
+      title={truncateText(post.textContent)}
+    >
+      <span className={`shrink-0 rounded px-0.5 ${typeInfo.bgColor}`}>{typeInfo.icon}</span>
+      {ps && <span className={`shrink-0 h-1.5 w-1.5 rounded-full ${ps.dot}`} />}
+      <span className="truncate text-[9px] font-medium leading-tight text-[#0B1B2B]">{truncateText(post.textContent) || "未命名"}</span>
+    </button>
+  );
+}
+
+/* ========== PostPopup: 帖子浮框 ========== */
+
+interface PostPopupProps {
+  posts: GeneratedContent[];
+  navigate: (path: string) => void;
+  onClose: () => void;
+  anchorRef: React.RefObject<HTMLElement | null>;
+  onPreview?: (post: GeneratedContent) => void;
+}
+
+function PostPopup({ posts, navigate, onClose, anchorRef, onPreview }: PostPopupProps) {
+  const popupRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (popupRef.current && !popupRef.current.contains(e.target as Node) && anchorRef.current && !anchorRef.current.contains(e.target as Node)) { onClose(); }
+    };
+    const timer = setTimeout(() => document.addEventListener("mousedown", handleClickOutside), 50);
+    return () => { clearTimeout(timer); document.removeEventListener("mousedown", handleClickOutside); };
+  }, [onClose, anchorRef]);
+  return (
+    <div ref={popupRef} className="absolute z-50 w-[200px] rounded-lg border border-[#E8E0D0] bg-white shadow-[0_8px_24px_rgba(0,0,0,0.12)]" style={{ top: "100%", left: 0, marginTop: 2 }}>
+      <div className="max-h-[200px] overflow-y-auto p-1.5">{posts.map((p) => (<PostCard key={p.id} post={p} navigate={navigate} onPreview={() => { onClose(); onPreview?.(p); }} />))}</div>
+    </div>
+  );
+}
+
+/* ========== PostMonthView: 月视图（帖子） ========== */
+
+interface PostMonthViewProps {
+  monthDays: Date[];
+  currentDate: Date;
+  now: Date;
+  getPostsForDay: (day: Date) => GeneratedContent[];
+  navigate: (path: string) => void;
+  onPreview?: (post: GeneratedContent) => void;
+}
+
+const POST_POPUP_KEY = "calendar-post-popup";
+
+function PostMonthView({ monthDays, currentDate, now, getPostsForDay, navigate, onPreview }: PostMonthViewProps) {
+  const [popupDay, setPopupDay] = useState<string | null>(null);
+  const [popupPosts, setPopupPosts] = useState<GeneratedContent[]>([]);
+  const popupAnchorRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const saved = sessionStorage.getItem(POST_POPUP_KEY);
+    if (saved) {
+      try {
+        const { dateStr, postIds } = JSON.parse(saved);
+        const day = monthDays.find((d) => dayKey(d) === dateStr);
+        if (day) {
+          const all = getPostsForDay(day);
+          const restored = postIds.map((id: string) => all.find((p) => p.id === id)).filter(Boolean);
+          if (restored.length > 0) { setPopupDay(dateStr); setPopupPosts(restored); }
+        }
+      } catch { /* ignore */ }
+      sessionStorage.removeItem(POST_POPUP_KEY);
+    }
+  }, [monthDays, getPostsForDay]);
+
+  const openPopup = (day: Date, all: GeneratedContent[]) => {
+    const key = dayKey(day);
+    sessionStorage.setItem(POST_POPUP_KEY, JSON.stringify({ dateStr: key, postIds: all.map((p) => p.id) }));
+    setPopupDay(key); setPopupPosts(all);
+  };
+  const closePopup = () => { setPopupDay(null); setPopupPosts([]); };
+  const handleNavigate = (path: string) => {
+    if (popupDay) sessionStorage.setItem(POST_POPUP_KEY, JSON.stringify({ dateStr: popupDay, postIds: popupPosts.map((p) => p.id) }));
+    navigate(path);
+  };
+
+  return (
+    <div>
+      <div className="grid grid-cols-7 border-b border-[#E8E0D0]">
+        {WEEKDAY_LABELS.map((label) => (<div key={label} className="p-2 text-center text-xs font-medium text-slate-400">{label}</div>))}
+      </div>
+      <div className="grid grid-cols-7">
+        {monthDays.map((day, idx) => {
+          const isCurrentMonth = day.getMonth() === currentDate.getMonth();
+          const isToday = isSameDay(day, now);
+          const posts = [...getPostsForDay(day)].sort(
+            (a, b) => {
+              const da = effectivePostDate(a);
+              const db2 = effectivePostDate(b);
+              return (da && db2) ? new Date(db2).getTime() - new Date(da).getTime() : 0;
+            }
+          );
+          const dk = dayKey(day);
+          const showPopup = popupDay === dk;
+          return (
+            <div key={idx} className="relative h-[108px] border-b border-r border-[#E8E0D0]/40 p-1.5"
+              style={{ backgroundColor: !isCurrentMonth ? "#FCFAF7" : isToday ? "#FFF8E8" : undefined }}>
+              <p className={`text-xs font-semibold ${isToday ? "text-[#D4AF37]" : isCurrentMonth ? "text-[#0B1B2B]" : "text-slate-300"}`}>{day.getDate()}</p>
+              {posts.length > 0 && (
+                <div className="mt-1 space-y-0.5">
+                  {posts.length <= 3 ? (
+                    posts.map((p) => (
+                      <PostCard key={p.id} post={p} navigate={navigate} onPreview={() => onPreview?.(p)} />
+                    ))
+                  ) : (
+                    <>
+                      {posts.slice(0, 2).map((p) => (
+                        <PostCard key={p.id} post={p} navigate={navigate} onPreview={() => onPreview?.(p)} />
+                      ))}
+                      <button ref={showPopup ? popupAnchorRef : undefined}
+                        onClick={() => showPopup ? closePopup() : openPopup(day, posts.slice(2))}
+                        className={`flex w-full items-center justify-center rounded border p-1 h-[24px] text-[9px] font-medium cursor-pointer transition-colors ${showPopup ? "border-[#D4AF37]/50 bg-[#FFF8E8] text-[#B8960C]" : "border-dashed border-[#E8E0D0] text-slate-400 hover:border-[#D4AF37]/40 hover:text-[#B8960C]"}`}>
+                        +{posts.length - 2} 更多
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+              {showPopup && <PostPopup posts={popupPosts} navigate={handleNavigate} onClose={closePopup} anchorRef={popupAnchorRef} onPreview={onPreview} />}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ========== CampaignMonthView: 活动视图 ========== */
+
+interface CampaignMonthViewProps {
+  monthDays: Date[];
+  currentDate: Date;
+  now: Date;
+  getCampaignsForDay: (day: Date) => SocialCampaign[];
+  navigate: (path: string) => void;
+}
+
+function CampaignMonthView({
+  monthDays,
+  currentDate,
+  now,
+  getCampaignsForDay,
+  navigate,
+}: CampaignMonthViewProps) {
+  const [popupDay, setPopupDay] = useState<string | null>(null);
+  const [popupCampaigns, setPopupCampaigns] = useState<SocialCampaign[]>([]);
+  const popupAnchorRef = useRef<HTMLButtonElement>(null);
+
+  // 从详情返回时恢复 popup 状态
+  useEffect(() => {
+    const saved = sessionStorage.getItem(POPUP_SESSION_KEY);
+    if (saved) {
+      try {
+        const { dateStr, campaignIds } = JSON.parse(saved);
+        const day = monthDays.find((d) => dayKey(d) === dateStr);
+        if (day) {
+          const all = getCampaignsForDay(day);
+          const restored = campaignIds.map((id: string) => all.find((c) => c.id === id)).filter(Boolean);
+          if (restored.length > 0) { setPopupDay(dateStr); setPopupCampaigns(restored); }
+        }
+      } catch { /* ignore */ }
+      sessionStorage.removeItem(POPUP_SESSION_KEY);
+    }
+  }, [monthDays, getCampaignsForDay]);
+
+  const openPopup = (day: Date, all: SocialCampaign[]) => {
+    const key = dayKey(day);
+    sessionStorage.setItem(POPUP_SESSION_KEY, JSON.stringify({ dateStr: key, campaignIds: all.map((c) => c.id) }));
+    setPopupDay(key);
+    setPopupCampaigns(all);
+  };
+
+  const closePopup = () => { setPopupDay(null); setPopupCampaigns([]); };
+
+  const handleNavigate = (path: string) => {
+    if (popupDay) {
+      sessionStorage.setItem(POPUP_SESSION_KEY, JSON.stringify({
+        dateStr: popupDay,
+        campaignIds: popupCampaigns.map((c) => c.id),
+      }));
+    }
+    navigate(path);
+  };
+
+  return (
+    <div>
+      <div className="grid grid-cols-7 border-b border-[#E8E0D0]">
+        {WEEKDAY_LABELS.map((label) => (
+          <div key={label} className="p-2 text-center text-xs font-medium text-slate-400">{label}</div>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-7">
+        {monthDays.map((day, idx) => {
+          const isCurrentMonth = day.getMonth() === currentDate.getMonth();
+          const isToday = isSameDay(day, now);
+          const campaigns = [...getCampaignsForDay(day)].sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+          const dk = dayKey(day);
+          const showPopup = popupDay === dk;
+
+          return (
+            <div
+              key={idx}
+              className="relative h-[108px] border-b border-r border-[#E8E0D0]/40 p-1.5"
+              style={{ backgroundColor: !isCurrentMonth ? "#FCFAF7" : isToday ? "#FFF8E8" : undefined }}
+            >
+              <p className={`text-xs font-semibold ${isToday ? "text-[#D4AF37]" : isCurrentMonth ? "text-[#0B1B2B]" : "text-slate-300"}`}>
+                {day.getDate()}
+              </p>
+
+              {campaigns.length > 0 && (
+                <div className="mt-1 space-y-0.5">
+                  {campaigns.length <= 3 ? (
+                    campaigns.map((c) => (
+                      <CampaignCard key={c.id} campaign={c} navigate={handleNavigate} />
+                    ))
+                  ) : (
+                    <>
+                      <CampaignCard campaign={campaigns[0]} navigate={handleNavigate} />
+                      <CampaignCard campaign={campaigns[1]} navigate={handleNavigate} />
+                      <button
+                        ref={showPopup ? popupAnchorRef : undefined}
+                        onClick={() => showPopup ? closePopup() : openPopup(day, campaigns.slice(2))}
+                        className={`flex w-full items-center justify-center rounded border p-1 h-[24px] text-[9px] font-medium cursor-pointer transition-colors ${
+                          showPopup
+                            ? "border-[#D4AF37]/50 bg-[#FFF8E8] text-[#B8960C]"
+                            : "border-dashed border-[#E8E0D0] text-slate-400 hover:border-[#D4AF37]/40 hover:text-[#B8960C]"
+                        }`}
+                      >
+                        +{campaigns.length - 2} 更多
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {showPopup && (
+                <CampaignPopup
+                  campaigns={popupCampaigns}
+                  navigate={handleNavigate}
+                  onClose={closePopup}
+                  anchorRef={popupAnchorRef}
+                />
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ========== Main Page ========== */
+
+const VIEW_MODE_KEY = "calendar-view-mode";
+
+export default function SocialCalendarPage() {
+  const navigate = useNavigate();
+  const [viewMode, setViewMode] = useState<ViewMode>(() => {
+    const saved = sessionStorage.getItem(VIEW_MODE_KEY);
+    return (saved === "week" || saved === "month" || saved === "campaigns") ? saved : "week";
+  });
+  const [currentDate, setCurrentDate] = useState(new Date());
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [calendarData, setCalendarData] = useState<CalendarData>({ campaigns: [], generatedContents: [] });
+  const [previewPost, setPreviewPost] = useState<GeneratedContent | null>(null);
+
+  const handleOpenPostPreview = (gc: GeneratedContent) => {
+    setPreviewPost(gc);
+  };
+
+  const weekStart = useMemo(() => getWeekStart(currentDate), [currentDate]);
+  const weekDays = useMemo(() => getWeekDays(weekStart), [weekStart]);
+  const monthYear = useMemo(() => ({ year: currentDate.getFullYear(), month: currentDate.getMonth() }), [currentDate]);
+  const monthDays = useMemo(() => getMonthDays(monthYear.year, monthYear.month), [monthYear]);
+
+  // 保存 viewMode 到 sessionStorage
+  useEffect(() => {
+    sessionStorage.setItem(VIEW_MODE_KEY, viewMode);
+  }, [viewMode]);
+
+  const loadData = useCallback(async () => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      let start: Date, end: Date;
+      if (viewMode === "week") {
+        start = new Date(weekDays[0]);
+        end = new Date(weekDays[6]);
+        end.setHours(23, 59, 59, 999);
+      } else {
+        start = new Date(monthDays[0]);
+        end = new Date(monthDays[monthDays.length - 1]);
+        end.setHours(23, 59, 59, 999);
+      }
+      setCalendarData(await getCalendar(start, end));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "加载日历失败");
+    } finally {
+      setIsLoading(false);
+    }
+  }, [viewMode, weekDays, monthDays]);
+
+  useEffect(() => { void loadData(); }, [loadData]);
+
+  const navigatePrev = () => {
+    const d = new Date(currentDate);
+    if (viewMode === "week") d.setDate(d.getDate() - 7); else d.setMonth(d.getMonth() - 1);
+    setCurrentDate(d);
+  };
+  const navigateNext = () => {
+    const d = new Date(currentDate);
+    if (viewMode === "week") d.setDate(d.getDate() + 7); else d.setMonth(d.getMonth() + 1);
+    setCurrentDate(d);
+  };
+  const navigateToday = () => setCurrentDate(new Date());
+
+  const getCampaignColor = (campaignId: string): string => {
+    const idx = calendarData.campaigns.findIndex((c) => c.id === campaignId);
+    return CAMPAIGN_COLORS[idx % CAMPAIGN_COLORS.length];
+  };
+
+  const getPostsForDay = (day: Date): GeneratedContent[] =>
+    calendarData.generatedContents.filter((p) => {
+      const d = effectivePostDate(p);
+      return d && isSameDay(new Date(d), day);
+    });
+
+  const getCampaignsForDay = (day: Date): SocialCampaign[] =>
+    calendarData.campaigns.filter((c) => c.startDate && isSameDay(new Date(c.startDate), day));
+
+  const now = new Date();
+  const currentHour = now.getHours();
+  const currentMinute = now.getMinutes();
+
+  const pageTitle = useMemo(() => {
+    if (viewMode === "week") {
+      const end = new Date(weekDays[6]);
+      return `${formatShortDate(weekDays[0])} – ${formatShortDate(end)} ${end.getFullYear()}`;
+    }
+    return `${currentDate.getFullYear()}年 ${currentDate.getMonth() + 1}月`;
+  }, [viewMode, weekDays, currentDate]);
+
+  if (isLoading) {
+    return (
+      <div className="flex min-h-[400px] items-center justify-center">
+        <Loader2 className="h-8 w-8 animate-spin text-[#0B1B2B]" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-xl font-semibold text-[#0B1B2B]">营销日历</h1>
+          <p className="mt-0.5 text-sm text-slate-500">{pageTitle}</p>
+        </div>
+        <div className="flex rounded-lg border border-[#E8E0D0] bg-[#FCFAF7] p-0.5 text-xs font-medium text-slate-500">
+          {(["week", "month", "campaigns"] as ViewMode[]).map((m) => (
+            <button
+              key={m}
+              onClick={() => setViewMode(m)}
+              className={`rounded-md px-3 py-1.5 transition-colors ${viewMode === m ? "bg-[#0B1B2B] text-white" : "hover:text-slate-700"}`}
+            >
+              {m === "week" ? "周视图" : m === "month" ? "月视图" : "活动视图"}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {error && (
+        <div className="rounded-xl border border-red-200 bg-red-50 px-5 py-4">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="mt-0.5 shrink-0 text-red-500" size={18} />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-medium text-red-800">加载失败</p>
+              <p className="mt-1 text-sm leading-6 text-red-700">{error}</p>
+            </div>
+            <button onClick={() => setError(null)} className="text-red-400 hover:text-red-600"><X size={16} /></button>
+          </div>
+        </div>
+      )}
+
+      <section className="rounded-2xl border border-[#E8E0D0] bg-white p-4">
+        <div className="flex items-center justify-center gap-2">
+          <button onClick={navigatePrev} className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E8E0D0] bg-[#FCFAF7] text-slate-600 hover:border-[#D4AF37]/35 hover:text-[#8B6A1C]">
+            <ChevronLeft size={16} />
+          </button>
+          <button onClick={navigateToday} className="rounded-lg border border-[#E8E0D0] bg-white px-3 py-1.5 text-sm font-medium text-slate-600 hover:bg-[#FCFAF7]">今天</button>
+          <button onClick={navigateNext} className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[#E8E0D0] bg-[#FCFAF7] text-slate-600 hover:border-[#D4AF37]/35 hover:text-[#8B6A1C]">
+            <ChevronRight size={16} />
+          </button>
+        </div>
+
+        {viewMode === "week" && (
+          <div className="mt-5 overflow-x-auto">
+            <div className="min-w-[700px]">
+              <div className="grid grid-cols-8 border-b border-[#E8E0D0]">
+                <div className="border-r border-[#E8E0D0] p-2 text-center text-xs text-slate-400">时间</div>
+                {weekDays.map((day, i) => {
+                  const isToday = isSameDay(day, now);
+                  return (
+                    <div key={i} className={`border-r border-[#E8E0D0] p-2 text-center last:border-r-0 ${isToday ? "bg-[#FFF8E8]" : ""}`}>
+                      <p className="text-xs text-slate-400">{WEEKDAY_LABELS[i]}</p>
+                      <p className={`text-sm font-semibold ${isToday ? "text-[#D4AF37]" : "text-[#0B1B2B]"}`}>{day.getDate()}</p>
+                    </div>
+                  );
+                })}
+              </div>
+              {HOUR_LABELS.map((label, hourIdx) => (
+                <div key={hourIdx} className={`grid grid-cols-8 border-b border-[#E8E0D0]/40 ${hourIdx === 12 ? "!border-b-2 !border-b-[#D4AF37]/60" : ""}`}>
+                  <div className="border-r border-[#E8E0D0] p-1.5 text-center text-[11px] text-slate-400">{label}</div>
+                  {weekDays.map((day, dayIdx) => {
+                    const isToday = isSameDay(day, now) && hourIdx === currentHour;
+                    const posts = getPostsForDay(day).filter((p) => {
+                      const d = effectivePostDate(p);
+                      return d && new Date(d).getHours() === hourIdx;
+                    });
+                    return (
+                      <div key={dayIdx} className={`relative border-r border-[#E8E0D0]/40 p-1 last:border-r-0 ${isToday ? "bg-[#FFF8E8]/50" : ""}`} style={{ minHeight: "78px" }}>
+                        {posts.length <= 2 ? (
+                          posts.map((post) => {
+                            const typeInfo = CONTENT_TYPE_LABELS[post.contentType] || CONTENT_TYPE_LABELS.image_post;
+                            const ps = getPublishStatus(post);
+                            return (
+                              <button key={post.id}
+                                onClick={() => void handleOpenPostPreview(post)}
+                                className={`mt-0.5 flex w-full items-center gap-1 rounded border border-[#E8E0D0]/60 px-1.5 py-1 text-left transition-colors hover:border-[#D4AF37]/40 hover:bg-[#FFFCF5] cursor-pointer ${ps ? `${ps.border} ${ps.bg}` : 'bg-white'}`}
+                                title={truncateText(post.textContent)}>
+                                <span className={`shrink-0 rounded p-0.5 ${typeInfo.bgColor}`}>{typeInfo.icon}</span>
+                                {ps && <span className={`shrink-0 h-1.5 w-1.5 rounded-full ${ps.dot}`} />}
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-[9px] font-medium leading-tight text-[#0B1B2B]">{truncateText(post.textContent) || "未命名"}</p>
+                                  {post.platforms && post.platforms.length > 0 && (
+                                    <div className="mt-0.5 flex flex-wrap gap-0.5">
+                                      {post.platforms.map((p) => (<PlatformIcon key={p} platform={p} size={10} />))}
+                                    </div>
+                                  )}
+                                </div>
+                              </button>
+                            );
+                          })
+                        ) : (
+                          <>
+                            {(() => {
+                              const post = posts[0];
+                              const typeInfo = CONTENT_TYPE_LABELS[post.contentType] || CONTENT_TYPE_LABELS.image_post;
+                              const ps = getPublishStatus(post);
+                              return (
+                                <button key={post.id}
+                                  onClick={() => setPreviewPost(post)}
+                                  className={`mt-0.5 flex w-full items-center gap-1 rounded border border-[#E8E0D0]/60 px-1.5 py-1 text-left transition-colors hover:border-[#D4AF37]/40 hover:bg-[#FFFCF5] cursor-pointer ${ps ? `${ps.border} ${ps.bg}` : 'bg-white'}`}
+                                  title={truncateText(post.textContent)}>
+                                  <span className={`shrink-0 rounded p-0.5 ${typeInfo.bgColor}`}>{typeInfo.icon}</span>
+                                  {ps && <span className={`shrink-0 h-1.5 w-1.5 rounded-full ${ps.dot}`} />}
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate text-[9px] font-medium leading-tight text-[#0B1B2B]">{truncateText(post.textContent) || "未命名"}</p>
+                                    {post.platforms && post.platforms.length > 0 && (
+                                      <div className="mt-0.5 flex flex-wrap gap-0.5">
+                                        {post.platforms.map((p) => (<PlatformIcon key={p} platform={p} size={10} />))}
+                                      </div>
+                                    )}
+                                  </div>
+                                </button>
+                              );
+                            })()}
+                            <button
+                              className="flex w-full items-center justify-center rounded border border-dashed border-[#E8E0D0] p-0.5 mt-0.5 h-[18px] text-[9px] font-medium text-slate-400 cursor-pointer hover:border-[#D4AF37]/40 hover:text-[#B8960C]"
+                            >
+                              +{posts.length - 1} 更多
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+            {/* Legend */}
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-4 rounded-xl border border-[#E8E0D0]/60 bg-[#FAFAF8] px-4 py-3">
+              <span className="text-xs text-slate-500">图例：</span>
+              {Object.entries(CONTENT_TYPE_LABELS).map(([key, info]) => (
+                <div key={key} className="flex items-center gap-1.5">
+                  <span className={`rounded px-1 py-0.5 ${info.bgColor}`}>{info.icon}</span>
+                  <span className={`text-xs font-medium ${info.color}`}>{info.label}</span>
+                </div>
+              ))}
+              <div className="flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#22C55E]" />
+                <span className="text-xs font-medium text-[#16A34A]">已发布</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#EF4444]" />
+                <span className="text-xs font-medium text-[#DC2626]">发布失败</span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {viewMode === "month" && (
+          <div className="mt-5">
+            <PostMonthView
+              monthDays={monthDays}
+              currentDate={currentDate}
+              now={now}
+              getPostsForDay={getPostsForDay}
+              navigate={navigate}
+              onPreview={handleOpenPostPreview}
+            />
+            {/* Legend */}
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-4 rounded-xl border border-[#E8E0D0]/60 bg-[#FAFAF8] px-4 py-3">
+              <span className="text-xs text-slate-500">图例：</span>
+              {Object.entries(CONTENT_TYPE_LABELS).map(([key, info]) => (
+                <div key={key} className="flex items-center gap-1.5">
+                  <span className={`rounded px-1 py-0.5 ${info.bgColor}`}>{info.icon}</span>
+                  <span className={`text-xs font-medium ${info.color}`}>{info.label}</span>
+                </div>
+              ))}
+              <div className="flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#22C55E]" />
+                <span className="text-xs font-medium text-[#16A34A]">已发布</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#EF4444]" />
+                <span className="text-xs font-medium text-[#DC2626]">发布失败</span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {viewMode === "campaigns" && (
+          <div className="mt-5">
+            <CampaignMonthView
+              monthDays={monthDays}
+              currentDate={currentDate}
+              now={now}
+              getCampaignsForDay={getCampaignsForDay}
+              navigate={navigate}
+            />
+          </div>
+        )}
+      </section>
+
+      {previewPost && (
+        <GeneratedContentPreviewModal
+          content={previewPost}
+          allContents={calendarData.generatedContents}
+          campaign={calendarData.campaigns.find((c) => c.id === previewPost.campaignId) || null}
+          onClose={() => setPreviewPost(null)}
+          onNavigate={() => {}}
+          onContentUpdate={(updated) => {
+            setCalendarData((prev) => ({
+              ...prev,
+              generatedContents: prev.generatedContents.map((gc) => gc.id === updated.id ? updated : gc),
+            }));
+            setPreviewPost((prev) => prev?.id === updated.id ? updated : prev);
+          }}
+          strategy={null}
+        />
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,17 @@
+packages:
+  - "."
+  - "node-service"
+
+allowBuilds:
+  esbuild: true
+  msw: true
+  tesseract.js: true
+  better-sqlite3: true
+  msgpackr-extract: true
+
+onlyBuiltDependencies:
+  - esbuild
+  - msw
+  - tesseract.js
+  - better-sqlite3
+  - msgpackr-extract

@@ -1,0 +1,18 @@
+@echo off
+setlocal
+cd /d "%~dp0"
+
+call "%~dp0scripts\vertax-node-runtime-env.bat"
+if errorlevel 1 (
+  echo [node-service] failed to resolve portable node
+  exit /b 1
+)
+
+if not exist "%~dp0node_modules\" (
+  echo [workspace] installing dependencies at repo root...
+  call pnpm install
+  if errorlevel 1 exit /b 1
+)
+
+echo [node-service] starting API on port %PORT% with %NODE_EXE%
+call pnpm --dir node-service run dev

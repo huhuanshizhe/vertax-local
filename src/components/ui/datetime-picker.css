@@ -1,0 +1,344 @@
+/* ============================================
+   DateTimePicker 自定义样式
+   基于 react-datepicker v9
+   ============================================ */
+
+/* ---------- 输入按钮 ---------- */
+.datetime-picker-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid #e8e0d0;
+  border-radius: 8px;
+  background: white;
+  font-size: 13px;
+  color: #0b1b2b;
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+  white-space: nowrap;
+}
+
+.datetime-picker-input:hover {
+  background-color: #fcfaf7;
+  border-color: #d4af3780;
+}
+
+.datetime-picker-input:focus {
+  outline: none;
+  border-color: #d4af3780;
+}
+
+.datetime-picker-input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.datetime-picker-input--invalid {
+  border-color: #f87171 !important;
+  background-color: #fef2f2;
+}
+
+.datetime-picker-input--invalid:hover,
+.datetime-picker-input--invalid:focus {
+  border-color: #ef4444 !important;
+}
+
+/* 隐藏 react-datepicker 自带的 input */
+.datetime-picker-wrapper .react-datepicker__input-container input {
+  display: none;
+}
+
+/* ---------- Popper 定位 ---------- */
+.react-datepicker-custom-popper {
+  z-index: 1050 !important;
+}
+
+/* ---------- 日历容器 ---------- */
+.react-datepicker-custom-calendar {
+  font-family: inherit;
+  border: 1px solid #e8e0d0;
+  border-radius: 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1);
+  background: white;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  width: auto;
+}
+
+/* 覆盖库默认的 inline-block，确保 flex 子元素正确排列 */
+.react-datepicker-custom-calendar > .react-datepicker__month-container {
+  float: none !important;
+}
+
+/* v9 中 time-container 是 .react-datepicker 的直接子元素，datetime 模式下列在日历下方 */
+.react-datepicker-custom-calendar > .react-datepicker__time-container {
+  float: none !important;
+  border-left: none !important;
+  border-top: 1px solid #e8e0d0;
+  width: 100% !important;
+}
+
+/* ---------- 头部 ---------- */
+.react-datepicker-custom-calendar .react-datepicker__header {
+  background: white;
+  border-bottom: 1px solid #e8e0d0;
+  border-top-left-radius: 12px;
+  border-top-right-radius: 12px;
+  padding-top: 12px;
+  padding-bottom: 8px;
+  position: relative;
+  overflow: visible;
+}
+
+/* 月份标题 */
+.react-datepicker-custom-calendar .react-datepicker__current-month {
+  font-size: 15px;
+  font-weight: 600;
+  color: #0b1b2b;
+  margin-bottom: 8px;
+}
+
+/* ---------- 导航按钮（上月/下月） ---------- */
+/* v9 中导航按钮位于 .react-datepicker__header-wrapper 内，与 header 是兄弟关系 */
+.react-datepicker-custom-calendar .react-datepicker__header-wrapper {
+  position: relative;
+}
+
+.react-datepicker-custom-calendar .react-datepicker__navigation {
+  top: 10px;
+  width: 32px;
+  height: 32px;
+}
+
+.react-datepicker-custom-calendar .react-datepicker__navigation--previous {
+  left: 8px;
+}
+
+.react-datepicker-custom-calendar .react-datepicker__navigation--next {
+  right: 8px;
+}
+
+/* datetime 模式下，时间面板在下方，next 按钮无需右移 */
+.react-datepicker-custom-calendar .react-datepicker__navigation--next--with-time:not(.react-datepicker__navigation--next--with-today-button) {
+  right: 8px;
+}
+
+.react-datepicker-custom-calendar .react-datepicker__navigation-icon {
+  font-size: 20px;
+  top: 2px;
+}
+
+.react-datepicker-custom-calendar .react-datepicker__navigation-icon::before {
+  border-color: #64748b;
+  border-width: 2px 2px 0 0;
+  width: 8px;
+  height: 8px;
+}
+
+.react-datepicker-custom-calendar .react-datepicker__navigation:hover .react-datepicker__navigation-icon::before {
+  border-color: #0b1b2b;
+}
+
+/* ---------- 星期标题 ---------- */
+.react-datepicker-custom-calendar .react-datepicker__day-name {
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 500;
+  width: 36px;
+  line-height: 36px;
+  margin: 2px;
+}
+
+/* ---------- 日期单元格 ---------- */
+.react-datepicker-custom-calendar .react-datepicker__day {
+  font-size: 13px;
+  color: #0b1b2b;
+  border-radius: 8px;
+  margin: 2px;
+  width: 36px;
+  line-height: 36px;
+  transition: background-color 0.1s;
+}
+
+.react-datepicker-custom-calendar .react-datepicker__day:hover {
+  background-color: #f5f0e8;
+  border-radius: 8px;
+}
+
+/* 选中态（金色） */
+.react-datepicker-custom-calendar .react-datepicker__day--selected,
+.react-datepicker-custom-calendar .react-datepicker__day--keyboard-selected {
+  background-color: #d4af37 !important;
+  color: white !important;
+  border-radius: 8px;
+  font-weight: 600;
+}
+
+.react-datepicker-custom-calendar .react-datepicker__day--selected:hover,
+.react-datepicker-custom-calendar .react-datepicker__day--keyboard-selected:hover {
+  background-color: #c4a030 !important;
+}
+
+/* 今天 */
+.react-datepicker-custom-calendar .react-datepicker__day--today {
+  font-weight: 600;
+  color: #d4af37;
+}
+
+/* 非本月日期 */
+.react-datepicker-custom-calendar .react-datepicker__day--outside-month {
+  color: #cbd5e1;
+}
+
+/* ---------- 时间选择器内部样式 ---------- */
+
+/* 隐藏原生 "时间" 标题和滚动列表 */
+.react-datepicker-custom-calendar .react-datepicker__time-container .react-datepicker__header--time {
+  display: none;
+}
+
+.react-datepicker-custom-calendar .react-datepicker__time-container .react-datepicker__time {
+  display: none;
+}
+
+/* v9 children-container 默认 width: 17.25em 不够宽，导致内容无法居中 */
+.react-datepicker-custom-calendar .react-datepicker__children-container {
+  width: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+/* 覆盖库默认的 85px 限制 */
+.react-datepicker-custom-calendar .react-datepicker__time-container .react-datepicker__time .react-datepicker__time-box {
+  width: 100%;
+}
+
+/* ---- 自定义时分秒三段选择器（位于日历下方） ---- */
+
+.time-segments-wrapper {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  padding: 6px 16px 8px;
+}
+
+/* 时间区域标题 + 分隔线 */
+.time-segments-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #0b1b2b;
+  margin-bottom: 10px;
+}
+
+/* 三个选择器 + 冒号分隔符的行 */
+.time-segments-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+}
+
+/* 单个时/分/秒段 */
+.time-segment {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 56px;
+}
+
+/* 上/下箭头按钮 */
+.time-segment-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 24px;
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+  border-radius: 4px;
+  transition: background-color 0.1s, color 0.1s;
+  padding: 0;
+}
+
+.time-segment-btn:hover:not(:disabled) {
+  background-color: #f5f0e8;
+  color: #0b1b2b;
+}
+
+.time-segment-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+/* 原生 select 下拉框 */
+.time-segment-select {
+  width: 100%;
+  height: 32px;
+  border: 1px solid #e8e0d0;
+  border-radius: 8px;
+  background: white;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 500;
+  color: #0b1b2b;
+  cursor: pointer;
+  outline: none;
+  padding: 0 4px;
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 4px center;
+  background-size: 12px;
+}
+
+.time-segment-select:hover {
+  border-color: #d4af3780;
+}
+
+.time-segment-select:focus {
+  border-color: #d4af3780;
+  box-shadow: 0 0 0 2px rgba(212, 175, 55, 0.15);
+}
+
+.time-segment-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 冒号分隔符 */
+.time-segments-sep {
+  font-size: 16px;
+  font-weight: 700;
+  color: #cbd5e1;
+  margin: 0 2px;
+  padding-bottom: 14px;
+}
+
+/* ---------- 纯时间模式 ---------- */
+.react-datepicker-custom-calendar.react-datepicker--time-only {
+  width: 200px;
+}
+
+.react-datepicker-custom-calendar.react-datepicker--time-only .react-datepicker__time-container {
+  border-left: none;
+  border-top: none;
+  width: 100%;
+}
+
+.react-datepicker-custom-calendar.react-datepicker--time-only .time-segments-wrapper {
+  padding: 16px 16px 14px;
+}
+
+/* ---------- 底部圆角 ---------- */
+.react-datepicker-custom-calendar .react-datepicker__month-container .react-datepicker__month {
+  margin: 8px;
+}

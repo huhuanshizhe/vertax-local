@@ -1,0 +1,24 @@
+[[permission]]
+identifier = "allow-desktop-bridge"
+description = """
+Allow Vertax desktop bridge IPC used by the React SPA on http://127.0.0.1:3375
+(production static server is a remote origin relative to frontendDist).
+"""
+commands.allow = [
+  "open_path",
+  "show_item_in_folder",
+  "open_external",
+  "fetch_url_binary",
+  "copy_file_to_clipboard",
+  "get_facebook_oauth_url",
+  "get_linkedin_oauth_url",
+  "get_tiktok_oauth_url",
+  "get_twitter_oauth_url",
+  "get_youtube_oauth_url",
+  "get_client_login_url",
+  "verify_license",
+  "get_path_for_file",
+  "run_vertaw_cli",
+  "stage_url_to_temp",
+  "stage_text_to_temp",
+]

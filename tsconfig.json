@@ -1,0 +1,60 @@
+{
+  "compilerOptions": {
+    "target": "ES2017",
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext"
+    ],
+    "allowJs": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "react-jsx",
+    "incremental": true,
+    "paths": {
+      "@/*": [
+        "./src/*"
+      ]
+    }
+  },
+  "include": [
+    "**/*.ts",
+    "**/*.tsx",
+    "**/*.mts"
+  ],
+  "exclude": [
+    "node_modules",
+    "portable",
+    "dist",
+    "temp_clone",
+    "-",
+    "machrio",
+    "mroport.com",
+    "paintcell",
+    "paintcell-site",
+    "ryan823-project",
+    "vetsphere",
+    "shipyard-xevora",
+    "POD-Dreamworks",
+    "scripts",
+    "doc_tools",
+    "hanwei-cnc",
+    "stonehub",
+    "epxfresh",
+    "epxfresh-website",
+    "fadreamworks",
+    "sunmay-b2b",
+    "ViciVidi",
+    "supabase",
+    "backup",
+    "workspace",
+    "generated",
+    "vibe_images"
+  ]
+}

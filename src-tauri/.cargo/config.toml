@@ -1,0 +1,3 @@
+[build]
+# Keep artifacts inside the repo for local packaging scripts.
+target-dir = "target"

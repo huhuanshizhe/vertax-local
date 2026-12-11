@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+  <title>Vertax — 正在退出</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+      background: linear-gradient(160deg, #faf8f5 0%, #eef2f6 48%, #e8edf2 100%);
+      color: #334155;
+      user-select: none;
+    }
+
+    .shell {
+      min-height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 32px;
+      -webkit-app-region: drag;
+    }
+
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: rgba(255, 255, 255, 0.92);
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      border-radius: 20px;
+      box-shadow:
+        0 20px 50px rgba(15, 23, 42, 0.08),
+        0 1px 0 rgba(255, 255, 255, 0.9) inset;
+      padding: 28px 28px 24px;
+      -webkit-app-region: no-drag;
+    }
+
+    .head {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 22px;
+    }
+
+    .icon-wrap {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: #0b1220;
+      display: grid;
+      place-items: center;
+      flex: 0 0 auto;
+      opacity: 0.88;
+      animation: fadePulse 2.2s ease-in-out infinite;
+    }
+
+    @keyframes fadePulse {
+      0%, 100% { opacity: 0.72; transform: scale(0.98); }
+      50% { opacity: 1; transform: scale(1); }
+    }
+
+    .icon-wrap svg { width: 22px; height: 22px; }
+
+    .head-text h1 {
+      font-size: 17px;
+      font-weight: 600;
+      color: #0f172a;
+      letter-spacing: 0.01em;
+    }
+
+    .head-text p {
+      margin-top: 4px;
+      font-size: 12px;
+      color: #64748b;
+      line-height: 1.4;
+    }
+
+    .checklist {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+
+    .check-item {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: #f8fafc;
+      border: 1px solid transparent;
+      transition: background 0.25s ease, border-color 0.25s ease, opacity 0.25s ease;
+    }
+
+    .check-item.pending { opacity: 0.55; }
+
+    .check-item.active {
+      opacity: 1;
+      background: #fff7ed;
+      border-color: rgba(251, 146, 60, 0.35);
+    }
+
+    .check-item.done {
+      opacity: 1;
+      background: #f0fdf4;
+      border-color: rgba(34, 197, 94, 0.25);
+    }
+
+    .badge {
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      display: grid;
+      place-items: center;
+      flex: 0 0 auto;
+      font-size: 11px;
+      font-weight: 600;
+      background: #e2e8f0;
+      color: #64748b;
+    }
+
+    .check-item.active .badge {
+      background: #fed7aa;
+      color: #c2410c;
+    }
+
+    .check-item.done .badge {
+      background: #bbf7d0;
+      color: #15803d;
+    }
+
+    .badge.spin {
+      border: 2px solid #fdba74;
+      border-top-color: transparent;
+      background: transparent;
+      animation: spin 0.7s linear infinite;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .item-label {
+      font-size: 13px;
+      color: #475569;
+    }
+
+    .check-item.done .item-label { color: #166534; }
+
+    .footer-status {
+      font-size: 12px;
+      color: #64748b;
+      text-align: center;
+      min-height: 18px;
+    }
+
+    .shell.complete .card {
+      border-color: rgba(34, 197, 94, 0.35);
+    }
+
+    .shell.complete .head-text h1 { color: #15803d; }
+  </style>
+</head>
+<body>
+  <div class="shell" id="shell">
+    <div class="card">
+      <div class="head">
+        <div class="icon-wrap" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M18.2 4L10 17.5h5.8L13.8 28 22 14.5h-5.8L18.2 4z" fill="#D4AF37"/>
+          </svg>
+        </div>
+        <div class="head-text">
+          <h1 id="title">正在安全退出</h1>
+          <p id="subtitle">请稍候，正在释放本地资源</p>
+        </div>
+      </div>
+
+      <ul class="checklist" id="checklist">
+        <li class="check-item pending" data-id="redis">
+          <span class="badge">1</span>
+          <span class="item-label">缓存服务</span>
+        </li>
+        <li class="check-item pending" data-id="main">
+          <span class="badge">2</span>
+          <span class="item-label">智能引擎</span>
+        </li>
+        <li class="check-item pending" data-id="workers">
+          <span class="badge">3</span>
+          <span class="item-label">后台任务</span>
+        </li>
+      </ul>
+
+      <div class="footer-status" id="footerStatus">准备退出…</div>
+    </div>
+  </div>
+
+  <script>
+    const shell = document.getElementById("shell");
+    const titleEl = document.getElementById("title");
+    const subtitleEl = document.getElementById("subtitle");
+    const footerStatus = document.getElementById("footerStatus");
+    const checklist = document.getElementById("checklist");
+
+    const workerIds = new Set(["queueWorker"]);
+    const itemMap = {
+      redis: checklist.querySelector('[data-id="redis"]'),
+      main: checklist.querySelector('[data-id="main"]'),
+      workers: checklist.querySelector('[data-id="workers"]'),
+    };
+
+    function resolveItemId(service) {
+      if (workerIds.has(service)) return "workers";
+      return service;
+    }
+
+    function setItemState(id, state) {
+      const el = itemMap[id];
+      if (!el) return;
+      el.classList.remove("pending", "active", "done");
+      el.classList.add(state);
+      const badge = el.querySelector(".badge");
+      badge.classList.remove("spin");
+      if (state === "active") {
+        badge.textContent = "";
+        badge.classList.add("spin");
+      } else if (state === "done") {
+        badge.textContent = "✓";
+      } else {
+        badge.textContent = String(Array.from(checklist.children).indexOf(el) + 1);
+      }
+    }
+
+    function handleStep(payload) {
+      const id = resolveItemId(payload.service);
+      if (id === "workers") {
+        if (payload.phase === "stopping") {
+          setItemState("workers", "active");
+          footerStatus.textContent = "正在停止后台任务…";
+        } else if (payload.phase === "stopped" && payload.service === "workerDiscovery") {
+          setItemState("workers", "done");
+        }
+        return;
+      }
+
+      if (payload.phase === "stopping") {
+        setItemState(id, "active");
+        footerStatus.textContent = "正在停止" + (payload.label || "") + "…";
+      } else if (payload.phase === "stopped") {
+        setItemState(id, "done");
+      }
+    }
+
+    window.__handleShutdownStep = handleStep;
+    window.__setShutdownStatus = (payload) => {
+      if (payload.title) titleEl.textContent = payload.title;
+      if (payload.subtitle) subtitleEl.textContent = payload.subtitle;
+      if (payload.footer) footerStatus.textContent = payload.footer;
+    };
+    window.__shutdownComplete = () => {
+      shell.classList.add("complete");
+      titleEl.textContent = "已安全退出";
+      subtitleEl.textContent = "感谢使用 Vertax";
+      footerStatus.textContent = "窗口即将关闭…";
+      Object.keys(itemMap).forEach((id) => setItemState(id, "done"));
+    };
+
+    if (window.shutdownScreen) {
+      window.shutdownScreen.onInit((payload) => {
+        if (payload.version) {
+          subtitleEl.textContent = "Vertax " + payload.version + " · 正在释放本地资源";
+        }
+      });
+      window.shutdownScreen.onStatus((payload) => {
+        window.__setShutdownStatus(payload);
+      });
+      window.shutdownScreen.onStep(handleStep);
+      window.shutdownScreen.onComplete(window.__shutdownComplete);
+    } else {
+      subtitleEl.textContent = "Vertax · 正在释放本地资源";
+    }
+  </script>
+</body>
+</html>

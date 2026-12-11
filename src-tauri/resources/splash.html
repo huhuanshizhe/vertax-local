@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+  <title>Vertax</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      user-select: none;
+    }
+
+    .shell {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      overflow: hidden;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      box-shadow: 0 24px 48px rgba(15, 23, 42, 0.18);
+    }
+
+    .hero {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 32px 24px;
+      -webkit-app-region: drag;
+      background:
+        radial-gradient(ellipse 80% 60% at 50% 0%, rgba(56, 189, 248, 0.28), transparent 70%),
+        radial-gradient(ellipse 50% 40% at 85% 60%, rgba(99, 102, 241, 0.18), transparent 65%),
+        radial-gradient(ellipse 40% 35% at 10% 80%, rgba(212, 175, 55, 0.12), transparent 60%),
+        linear-gradient(165deg, #0b1220 0%, #111827 42%, #1e293b 100%);
+      overflow: hidden;
+    }
+
+    .hero::before,
+    .hero::after {
+      content: "";
+      position: absolute;
+      border-radius: 50%;
+      filter: blur(40px);
+      opacity: 0.55;
+      animation: float 8s ease-in-out infinite;
+    }
+
+    .hero::before {
+      width: 220px;
+      height: 220px;
+      top: -60px;
+      right: -40px;
+      background: rgba(56, 189, 248, 0.22);
+    }
+
+    .hero::after {
+      width: 180px;
+      height: 180px;
+      bottom: -50px;
+      left: -30px;
+      background: rgba(212, 175, 55, 0.14);
+      animation-delay: -3s;
+    }
+
+    @keyframes float {
+      0%, 100% { transform: translateY(0) scale(1); }
+      50% { transform: translateY(-10px) scale(1.04); }
+    }
+
+    .hero-grid {
+      position: absolute;
+      inset: 0;
+      background-image:
+        linear-gradient(rgba(148, 163, 184, 0.06) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(148, 163, 184, 0.06) 1px, transparent 1px);
+      background-size: 32px 32px;
+      mask-image: radial-gradient(ellipse 70% 70% at 50% 45%, black 20%, transparent 100%);
+    }
+
+    .brand-block {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 18px;
+    }
+
+    .logo-stage {
+      position: relative;
+      width: 96px;
+      height: 96px;
+    }
+
+    .logo-glow {
+      position: absolute;
+      inset: -16px;
+      border-radius: 28px;
+      background: radial-gradient(circle, rgba(212, 175, 55, 0.35), transparent 68%);
+      animation: pulse 2.4s ease-in-out infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 0.65; transform: scale(0.96); }
+      50% { opacity: 1; transform: scale(1.04); }
+    }
+
+    .logo-card {
+      position: relative;
+      width: 96px;
+      height: 96px;
+      border-radius: 22px;
+      background: linear-gradient(145deg, rgba(255,255,255,0.12), rgba(255,255,255,0.04));
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      box-shadow:
+        0 18px 40px rgba(0, 0, 0, 0.35),
+        inset 0 1px 0 rgba(255, 255, 255, 0.22);
+      display: grid;
+      place-items: center;
+      backdrop-filter: blur(8px);
+    }
+
+    .logo-card svg {
+      width: 52px;
+      height: 52px;
+      filter: drop-shadow(0 4px 12px rgba(212, 175, 55, 0.45));
+    }
+
+    .brand-name {
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      color: #f8fafc;
+      text-shadow: 0 2px 16px rgba(0, 0, 0, 0.35);
+    }
+
+    .brand-tagline {
+      font-size: 13px;
+      color: rgba(226, 232, 240, 0.72);
+      letter-spacing: 0.12em;
+    }
+
+    .steps {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      gap: 8px;
+      margin-top: 28px;
+    }
+
+    .step-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.28);
+      transition: all 0.35s ease;
+    }
+
+    .step-dot.active {
+      width: 28px;
+      background: linear-gradient(90deg, #38bdf8, #d4af37);
+      box-shadow: 0 0 14px rgba(56, 189, 248, 0.45);
+    }
+
+    .step-dot.done {
+      background: rgba(56, 189, 248, 0.75);
+    }
+
+    /* ── Footer panel ── */
+    .panel {
+      flex: 0 0 auto;
+      background: #ffffff;
+      border-top: 1px solid #e2e8f0;
+      padding: 16px 22px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .panel-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .panel-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .panel-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      background: #0b1220;
+      display: grid;
+      place-items: center;
+      flex: 0 0 auto;
+    }
+
+    .panel-icon svg { width: 18px; height: 18px; }
+
+    .panel-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: #0f172a;
+    }
+
+    .panel-version {
+      font-size: 11px;
+      color: #94a3b8;
+      margin-top: 2px;
+    }
+
+    .panel-meta {
+      text-align: right;
+      font-size: 11px;
+      color: #94a3b8;
+      line-height: 1.5;
+      flex: 0 0 auto;
+    }
+
+    .progress-track {
+      height: 4px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      overflow: hidden;
+    }
+
+    .progress-bar {
+      height: 100%;
+      width: 8%;
+      border-radius: inherit;
+      background: linear-gradient(90deg, #38bdf8, #6366f1, #d4af37);
+      background-size: 200% 100%;
+      animation: shimmer 1.8s ease-in-out infinite;
+      transition: width 0.45s ease;
+    }
+
+    @keyframes shimmer {
+      0% { background-position: 100% 0; }
+      100% { background-position: -100% 0; }
+    }
+
+    .status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .status-text {
+      font-size: 12px;
+      color: #475569;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .details-toggle {
+      border: none;
+      background: none;
+      color: #64748b;
+      font-size: 11px;
+      cursor: pointer;
+      padding: 0;
+      flex: 0 0 auto;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    .details-toggle:hover { color: #334155; }
+
+    .details {
+      display: none;
+      max-height: 96px;
+      overflow: auto;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      background: #f8fafc;
+      padding: 8px 10px;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 10px;
+      line-height: 1.45;
+      user-select: text;
+    }
+
+    .details.open { display: block; }
+
+    .line { margin: 0; }
+    .line.info { color: #64748b; }
+    .line.warn { color: #d97706; }
+    .line.error { color: #dc2626; }
+
+    .shell.failed .progress-bar {
+      animation: none;
+      background: #ef4444;
+      width: 100% !important;
+    }
+
+    .shell.failed .status-text { color: #dc2626; }
+
+    .shell.failed .step-dot.active {
+      background: #ef4444;
+      box-shadow: none;
+    }
+
+    .panel,
+    .details-toggle {
+      -webkit-app-region: no-drag;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell" id="shell">
+    <div class="hero">
+      <div class="hero-grid" aria-hidden="true"></div>
+      <div class="brand-block">
+        <div class="logo-stage">
+          <div class="logo-glow" aria-hidden="true"></div>
+          <div class="logo-card">
+            <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+              <path d="M18.2 4L10 17.5h5.8L13.8 28 22 14.5h-5.8L18.2 4z" fill="#D4AF37"/>
+            </svg>
+          </div>
+        </div>
+        <div>
+          <div class="brand-name">Vertax</div>
+          <div class="brand-tagline">LOCAL GROWTH WORKSPACE</div>
+        </div>
+        <div class="steps" id="steps" aria-hidden="true">
+          <span class="step-dot active"></span>
+          <span class="step-dot"></span>
+          <span class="step-dot"></span>
+          <span class="step-dot"></span>
+          <span class="step-dot"></span>
+          <span class="step-dot"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-top">
+        <div class="panel-brand">
+          <div class="panel-icon">
+            <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+              <path d="M18.2 4L10 17.5h5.8L13.8 28 22 14.5h-5.8L18.2 4z" fill="#D4AF37"/>
+            </svg>
+          </div>
+          <div>
+            <div class="panel-title">Vertax 本地版</div>
+            <div class="panel-version" id="version">版本加载中...</div>
+          </div>
+        </div>
+        <div class="panel-meta">
+          <div>© Vertax</div>
+          <div>首次启动可能需要一些时间</div>
+        </div>
+      </div>
+
+      <div class="progress-track" aria-hidden="true">
+        <div class="progress-bar" id="progressBar"></div>
+      </div>
+
+      <div class="status-row">
+        <div class="status-text" id="status">正在启动...</div>
+        <button type="button" class="details-toggle" id="detailsToggle">查看启动详情</button>
+      </div>
+
+      <div class="details" id="details"></div>
+    </div>
+  </div>
+
+  <script>
+    const shell = document.getElementById("shell");
+    const statusEl = document.getElementById("status");
+    const versionEl = document.getElementById("version");
+    const progressBar = document.getElementById("progressBar");
+    const detailsEl = document.getElementById("details");
+    const detailsToggle = document.getElementById("detailsToggle");
+    const stepDots = Array.from(document.querySelectorAll("#steps .step-dot"));
+    const MAX_LINES = 200;
+    let lineCount = 0;
+
+    detailsToggle.addEventListener("click", () => {
+      const open = detailsEl.classList.toggle("open");
+      detailsToggle.textContent = open ? "收起详情" : "查看启动详情";
+    });
+
+    /**
+     * step: 1..total (current milestone)
+     * within: 0..1 progress inside the current step (long waits crawl here)
+     * Only reaches 100% when step===total && within>=1.
+     */
+    function setProgress(step, total, within) {
+      const safeTotal = Math.max(total || stepDots.length, 1);
+      const safeStep = Math.min(Math.max(Number(step) || 0, 0), safeTotal);
+      const w = Math.min(Math.max(Number(within) || 0, 0), 1);
+      let pct;
+      if (safeStep <= 0) {
+        pct = 4;
+      } else if (safeStep >= safeTotal && w >= 0.999) {
+        pct = 100;
+      } else {
+        const base = (safeStep - 1) / safeTotal;
+        const span = 1 / safeTotal;
+        pct = Math.round((base + span * (0.1 + w * 0.8)) * 100);
+        pct = Math.max(4, Math.min(pct, 96));
+      }
+      progressBar.style.width = pct + "%";
+
+      stepDots.forEach((dot, index) => {
+        dot.classList.remove("active", "done");
+        if (index < safeStep - 1) dot.classList.add("done");
+        else if (index === safeStep - 1) dot.classList.add("active");
+      });
+    }
+
+    function appendLog(payload) {
+      const level = payload.level || "info";
+      const text = String(payload.line || "").replace(/\r?\n$/, "");
+      if (!text.trim()) return;
+
+      const div = document.createElement("div");
+      div.className = "line " + level;
+      div.textContent = text;
+      detailsEl.appendChild(div);
+      lineCount += 1;
+
+      while (lineCount > MAX_LINES) {
+        const first = detailsEl.firstElementChild;
+        if (!first) break;
+        detailsEl.removeChild(first);
+        lineCount -= 1;
+      }
+
+      detailsEl.scrollTop = detailsEl.scrollHeight;
+    }
+
+    function setStatus(text, failed) {
+      statusEl.textContent = text || "正在启动...";
+      if (failed) shell.classList.add("failed");
+    }
+
+    window.__setProgress = setProgress;
+    window.__setStatus = setStatus;
+    window.__appendLog = appendLog;
+
+    if (window.startupSplash) {
+      window.startupSplash.onInit((payload) => {
+        if (payload.version) {
+          versionEl.textContent = "版本 " + payload.version;
+        }
+      });
+      window.startupSplash.onLog(appendLog);
+      window.startupSplash.onStatus((payload) => {
+        setStatus(payload.text || "正在启动...", Boolean(payload.failed));
+        if (payload.failed) {
+          detailsEl.classList.add("open");
+          detailsToggle.textContent = "收起详情";
+        }
+      });
+      window.startupSplash.onProgress((payload) => {
+        setProgress(payload.step, payload.total, payload.within);
+      });
+    } else {
+      versionEl.textContent = "Vertax Desktop";
+    }
+
+    setProgress(1, 6, 0);
+  </script>
+</body>
+</html>

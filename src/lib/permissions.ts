@@ -1,0 +1,83 @@
+import { ROLES, APP_ROLES, DECIDER_ONLY_ACTIONS, type AppRole } from "./constants";
+
+export type UserPermissions = {
+  permissions: string[];
+  roleName: string;
+};
+
+/**
+ * Check if a user has a specific permission.
+ * Supports wildcard matching: "products.*" matches "products.read", "products.edit", etc.
+ */
+export function checkPermission(
+  user: UserPermissions | null | undefined,
+  permission: string
+): boolean {
+  if (!user || !user.permissions) return false;
+
+  return user.permissions.some((p: string) => {
+    if (p === permission) return true;
+    // Wildcard: "products.*" matches "products.read"
+    if (p.endsWith(".*")) {
+      const prefix = p.slice(0, -1);
+      return permission.startsWith(prefix);
+    }
+    // Super wildcard: "platform.*" grants everything
+    if (p === "platform.*") return true;
+    return false;
+  });
+}
+
+export function isPlatformAdmin(user: UserPermissions | null | undefined): boolean {
+  if (!user) return false;
+  return user.roleName === ROLES.PLATFORM_ADMIN;
+}
+
+export function isCompanyAdmin(user: UserPermissions | null | undefined): boolean {
+  if (!user) return false;
+  return (
+    user.roleName === ROLES.COMPANY_ADMIN ||
+    user.roleName === ROLES.PLATFORM_ADMIN
+  );
+}
+
+// ==================== RBAC 应用角色扩展 ====================
+
+/**
+ * 将数据库 roleName 映射为应用角色
+ */
+export function mapRoleToAppRole(roleName: string | undefined | null): AppRole {
+  if (!roleName) return APP_ROLES.OPERATOR;
+  if (roleName === ROLES.PLATFORM_ADMIN || roleName === ROLES.COMPANY_ADMIN) {
+    return APP_ROLES.DECIDER;
+  }
+  return APP_ROLES.OPERATOR;
+}
+
+/**
+ * 判断用户是否为决策者
+ */
+export function isDecider(user: UserPermissions | null | undefined): boolean {
+  if (!user) return false;
+  return mapRoleToAppRole(user.roleName) === APP_ROLES.DECIDER;
+}
+
+/**
+ * 前端权限检查：某操作是否允许
+ */
+export function canPerformAction(appRole: AppRole, action: string): boolean {
+  if (appRole === APP_ROLES.DECIDER) return true;
+  return !(DECIDER_ONLY_ACTIONS as readonly string[]).includes(action);
+}
+
+/**
+ * 桌面登录守卫：要求已认证的 client_login_user（决策者）。
+ */
+export function requireDecider(authenticatedUserId: string | null | undefined): {
+  authorized: true;
+} | { authorized: false; error: string } {
+  if (!authenticatedUserId?.trim()) {
+    return { authorized: false, error: "未登录，请重新登录。" };
+  }
+  return { authorized: true };
+}

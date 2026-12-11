@@ -1,0 +1,421 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import { badRequest, notFound } from '../common/errors.js';
+import { nowIso, parseJson, toJson } from '../common/json.js';
+import { getDb, schema } from '../db/index.js';
+import { JobsService } from '../queue/jobs.service.js';
+import { JOB_NAMES } from '../queue/queue.constants.js';
+
+const PROFILE_KEY = 'default';
+const DEFAULT_TOPIC_CONTENT = {
+  topicCluster: {
+    name: '',
+    customerUnderstanding: [],
+    buyerUnderstanding: [],
+    questionDirections: [],
+    publishingDirections: [],
+    clusters: [],
+  },
+  openQuestions: [],
+  confidence: null,
+  evidenceIds: [],
+  lastSyncedAt: null,
+};
+
+@Injectable()
+export class GrowthService {
+  private syncState = new Map<string, { isSyncing: boolean; error?: string; taskId?: string }>();
+
+  constructor(@Inject(JobsService) private readonly jobs: JobsService) {}
+
+  private syncStatus(profileKey = PROFILE_KEY) {
+    const s = this.syncState.get(profileKey) || { isSyncing: false };
+    return {
+      isSyncing: s.isSyncing,
+      startedAt: null,
+      expiresAt: null,
+      error: s.error ?? null,
+      requestId: null,
+      taskId: s.taskId ?? null,
+    };
+  }
+
+  private ensureTopicCluster() {
+    const db = getDb();
+    let row = db.select().from(schema.growthTopicClusters).where(eq(schema.growthTopicClusters.profileKey, PROFILE_KEY)).get();
+    if (!row) {
+      const id = randomUUID().replace(/-/g, '').slice(0, 32);
+      const now = nowIso();
+      db.insert(schema.growthTopicClusters)
+        .values({
+          id,
+          profileKey: PROFILE_KEY,
+          content: toJson(DEFAULT_TOPIC_CONTENT),
+          sourceMeta: null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .run();
+      row = db.select().from(schema.growthTopicClusters).where(eq(schema.growthTopicClusters.id, id)).get()!;
+    }
+    return row;
+  }
+
+  private mapTopic(row: typeof schema.growthTopicClusters.$inferSelect) {
+    return {
+      id: row.id,
+      profile_key: row.profileKey,
+      content: parseJson(row.content, DEFAULT_TOPIC_CONTENT),
+      source_meta: parseJson(row.sourceMeta, null),
+      created_at: row.createdAt,
+      updated_at: row.updatedAt,
+      syncStatus: this.syncStatus(row.profileKey),
+    };
+  }
+
+  getTopics() {
+    return this.mapTopic(this.ensureTopicCluster());
+  }
+
+  getSyncStatus(profileKey?: string) {
+    return this.syncStatus(profileKey || PROFILE_KEY);
+  }
+
+  syncStatusStream(profileKey?: string) {
+    const payload = this.syncStatus(profileKey || PROFILE_KEY);
+    return `data: ${JSON.stringify(payload)}\n\n`;
+  }
+
+  saveTopics(body: { content: Record<string, unknown>; source_meta?: Record<string, unknown> | null }) {
+    if (!body.content) badRequest('content 不能为空');
+    const row = this.ensureTopicCluster();
+    const now = nowIso();
+    getDb()
+      .update(schema.growthTopicClusters)
+      .set({
+        content: toJson(body.content),
+        sourceMeta: body.source_meta != null ? toJson(body.source_meta) : row.sourceMeta,
+        updatedAt: now,
+      })
+      .where(eq(schema.growthTopicClusters.id, row.id))
+      .run();
+    return this.getTopics();
+  }
+
+  async syncFromKnowledge(body: { profileKey?: string; force?: boolean }) {
+    const key = body.profileKey || PROFILE_KEY;
+    const state = this.syncState.get(key) || { isSyncing: false };
+    if (state.isSyncing && !body.force) badRequest('主题同步正在进行中');
+    const { id: taskId } = await this.jobs.enqueue(JOB_NAMES.GROWTH_SYNC_TOPICS, { profileKey: key }, { jobId: `growth-sync-${key}` });
+    this.syncState.set(key, { isSyncing: true, taskId: String(taskId) });
+    const topic = this.getTopics();
+    return { ...topic, accepted: true, queuedAt: nowIso(), taskId, requestId: taskId };
+  }
+
+  async handleSyncJob(profileKey: string) {
+    const row = this.ensureTopicCluster();
+    const content = parseJson<Record<string, unknown>>(row.content, DEFAULT_TOPIC_CONTENT);
+    const evidenceCount = getDb().select({ c: sql<number>`count(*)` }).from(schema.evidence).get()?.c ?? 0;
+    const merged = {
+      ...content,
+      lastSyncedAt: nowIso(),
+      evidenceIds: [],
+      topicCluster: {
+        ...(content.topicCluster as Record<string, unknown>),
+        name: (content.topicCluster as { name?: string })?.name || '知识库同步',
+      },
+      meta: { evidenceCount },
+    };
+    getDb()
+      .update(schema.growthTopicClusters)
+      .set({ content: toJson(merged), updatedAt: nowIso() })
+      .where(eq(schema.growthTopicClusters.id, row.id))
+      .run();
+    this.syncState.set(profileKey, { isSyncing: false, taskId: undefined });
+    return { success: true, profileKey };
+  }
+
+  listPlans(query: { status?: string; limit?: number }) {
+    const db = getDb();
+    const conds = [isNull(schema.contentPlans.deletedAt)];
+    if (query.status) conds.push(eq(schema.contentPlans.status, query.status));
+    const rows = db
+      .select()
+      .from(schema.contentPlans)
+      .where(and(...conds))
+      .orderBy(desc(schema.contentPlans.updatedAt))
+      .limit(query.limit || 100)
+      .all();
+    return {
+      items: rows.map((p) => this.mapPlan(p)),
+      total: rows.length,
+    };
+  }
+
+  private mapPlan(p: typeof schema.contentPlans.$inferSelect, contentCount = 0) {
+    return {
+      id: p.id,
+      title: p.title,
+      target_keywords: parseJson(p.targetKeywords, []),
+      intent: p.intent,
+      cta: p.cta,
+      notes: p.notes,
+      target_persona_ref: p.targetPersonaRef,
+      evidence_ids: parseJson(p.evidenceIds, []),
+      source_topic_item_id: p.sourceTopicItemId,
+      status: p.status,
+      created_at: p.createdAt,
+      updated_at: p.updatedAt,
+      content_count: contentCount,
+    };
+  }
+
+  getPlan(planId: string) {
+    const p = getDb().select().from(schema.contentPlans).where(eq(schema.contentPlans.id, planId)).get();
+    if (!p || p.deletedAt) notFound('内容规划不存在');
+    const count =
+      getDb()
+        .select({ c: sql<number>`count(*)` })
+        .from(schema.growthContents)
+        .where(and(eq(schema.growthContents.planId, planId), isNull(schema.growthContents.deletedAt)))
+        .get()?.c ?? 0;
+    return this.mapPlan(p, Number(count));
+  }
+
+  createPlan(body: Record<string, unknown>) {
+    const title = String(body.title || '').trim();
+    if (!title) badRequest('标题不能为空');
+    const id = randomUUID().replace(/-/g, '').slice(0, 32);
+    const now = nowIso();
+    getDb()
+      .insert(schema.contentPlans)
+      .values({
+        id,
+        title,
+        targetKeywords: toJson(body.target_keywords ?? []),
+        intent: String(body.intent || 'informational'),
+        cta: (body.cta as string) || null,
+        notes: (body.notes as string) || null,
+        targetPersonaRef: (body.target_persona_ref as string) || null,
+        evidenceIds: toJson(body.evidence_ids ?? []),
+        sourceTopicItemId: (body.source_topic_item_id as string) || null,
+        status: String(body.status || 'draft'),
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    return this.getPlan(id);
+  }
+
+  patchPlan(planId: string, body: Record<string, unknown>) {
+    const p = getDb().select().from(schema.contentPlans).where(eq(schema.contentPlans.id, planId)).get();
+    if (!p || p.deletedAt) notFound('内容规划不存在');
+    getDb()
+      .update(schema.contentPlans)
+      .set({
+        title: body.title != null ? String(body.title) : p.title,
+        targetKeywords: body.target_keywords != null ? toJson(body.target_keywords) : p.targetKeywords,
+        intent: body.intent != null ? String(body.intent) : p.intent,
+        cta: body.cta != null ? String(body.cta) : p.cta,
+        notes: body.notes != null ? String(body.notes) : p.notes,
+        targetPersonaRef:
+          body.target_persona_ref != null ? String(body.target_persona_ref) : p.targetPersonaRef,
+        evidenceIds: body.evidence_ids != null ? toJson(body.evidence_ids) : p.evidenceIds,
+        status: body.status != null ? String(body.status) : p.status,
+        updatedAt: nowIso(),
+      })
+      .where(eq(schema.contentPlans.id, planId))
+      .run();
+    return this.getPlan(planId);
+  }
+
+  deletePlan(planId: string) {
+    getDb()
+      .update(schema.contentPlans)
+      .set({ deletedAt: nowIso(), updatedAt: nowIso() })
+      .where(eq(schema.contentPlans.id, planId))
+      .run();
+    return { deleted: true };
+  }
+
+  generatePlan(_body: Record<string, unknown>) {
+    return this.createPlan({
+      title: `AI 规划 ${new Date().toLocaleDateString('zh-CN')}`,
+      intent: 'informational',
+      status: 'draft',
+    });
+  }
+
+  planFromPersona(body: Record<string, unknown>) {
+    return this.createPlan({
+      title: String(body.title || 'Persona 规划'),
+      target_persona_ref: body.persona_ref,
+      intent: 'informational',
+      status: 'draft',
+    });
+  }
+
+  contentStats() {
+    const db = getDb();
+    const total = db.select({ c: sql<number>`count(*)` }).from(schema.growthContents).where(isNull(schema.growthContents.deletedAt)).get()?.c ?? 0;
+    const published =
+      db
+        .select({ c: sql<number>`count(*)` })
+        .from(schema.growthContents)
+        .where(and(isNull(schema.growthContents.deletedAt), eq(schema.growthContents.status, 'published')))
+        .get()?.c ?? 0;
+    return { total: Number(total), published: Number(published), draft: Number(total) - Number(published) };
+  }
+
+  listContents(query: { status?: string; plan_id?: string; limit?: number }) {
+    const db = getDb();
+    const conds = [isNull(schema.growthContents.deletedAt)];
+    if (query.status) conds.push(eq(schema.growthContents.status, query.status));
+    if (query.plan_id) conds.push(eq(schema.growthContents.planId, query.plan_id));
+    const rows = db
+      .select()
+      .from(schema.growthContents)
+      .where(and(...conds))
+      .orderBy(desc(schema.growthContents.updatedAt))
+      .limit(query.limit || 100)
+      .all();
+    return { items: rows.map((c) => this.mapContent(c)), total: rows.length };
+  }
+
+  private mapContent(c: typeof schema.growthContents.$inferSelect) {
+    return {
+      id: c.id,
+      title: c.title,
+      slug: c.slug,
+      excerpt: c.excerpt,
+      content: c.content,
+      meta_title: c.metaTitle,
+      meta_description: c.metaDescription,
+      keywords: parseJson(c.keywords, []),
+      outline: parseJson(c.outline, null),
+      schema_json: parseJson(c.schemaJson, null),
+      geo_version: c.geoVersion,
+      ai_metadata: parseJson(c.aiMetadata, null),
+      evidence_refs: parseJson(c.evidenceRefs, []),
+      plan_id: c.planId,
+      status: c.status,
+      generated_by: c.generatedBy,
+      created_at: c.createdAt,
+      updated_at: c.updatedAt,
+    };
+  }
+
+  getContent(contentId: string) {
+    const c = getDb().select().from(schema.growthContents).where(eq(schema.growthContents.id, contentId)).get();
+    if (!c || c.deletedAt) notFound('内容不存在');
+    return this.mapContent(c);
+  }
+
+  createContent(body: Record<string, unknown>) {
+    const title = String(body.title || '').trim();
+    if (!title) badRequest('标题不能为空');
+    const id = randomUUID().replace(/-/g, '').slice(0, 32);
+    const now = nowIso();
+    getDb()
+      .insert(schema.growthContents)
+      .values({
+        id,
+        title,
+        slug: (body.slug as string) || null,
+        excerpt: (body.excerpt as string) || null,
+        content: (body.content as string) || '',
+        metaTitle: (body.meta_title as string) || null,
+        metaDescription: (body.meta_description as string) || null,
+        keywords: toJson(body.keywords ?? []),
+        outline: body.outline != null ? toJson(body.outline) : null,
+        schemaJson: body.schema_json != null ? toJson(body.schema_json) : null,
+        geoVersion: (body.geo_version as string) || null,
+        aiMetadata: body.ai_metadata != null ? toJson(body.ai_metadata) : null,
+        evidenceRefs: toJson(body.evidence_refs ?? []),
+        planId: (body.plan_id as string) || null,
+        status: String(body.status || 'draft'),
+        generatedBy: String(body.generated_by || 'manual'),
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run();
+    return this.getContent(id);
+  }
+
+  patchContent(contentId: string, body: Record<string, unknown>) {
+    const c = getDb().select().from(schema.growthContents).where(eq(schema.growthContents.id, contentId)).get();
+    if (!c || c.deletedAt) notFound('内容不存在');
+    getDb()
+      .update(schema.growthContents)
+      .set({
+        title: body.title != null ? String(body.title) : c.title,
+        content: body.content != null ? String(body.content) : c.content,
+        status: body.status != null ? String(body.status) : c.status,
+        metaTitle: body.meta_title != null ? String(body.meta_title) : c.metaTitle,
+        metaDescription: body.meta_description != null ? String(body.meta_description) : c.metaDescription,
+        updatedAt: nowIso(),
+      })
+      .where(eq(schema.growthContents.id, contentId))
+      .run();
+    return this.getContent(contentId);
+  }
+
+  deleteContent(contentId: string) {
+    getDb()
+      .update(schema.growthContents)
+      .set({ deletedAt: nowIso(), updatedAt: nowIso() })
+      .where(eq(schema.growthContents.id, contentId))
+      .run();
+    return { deleted: true };
+  }
+
+  bulkDeleteContents(body: { ids?: string[] }) {
+    for (const id of body.ids || []) this.deleteContent(id);
+    return { deleted: body.ids?.length || 0 };
+  }
+
+  generateFromPlan(planId: string) {
+    const plan = this.getPlan(planId);
+    return this.createContent({
+      title: plan.title,
+      plan_id: planId,
+      status: 'draft',
+      generated_by: 'plan',
+      content: `# ${plan.title}\n\n待生成正文…`,
+    });
+  }
+
+  seoScore(contentId: string) {
+    const c = this.getContent(contentId);
+    const len = (c.content || '').length;
+    return {
+      score: Math.min(100, Math.round(len / 50)),
+      checks: [{ id: 'length', label: '正文长度', passed: len > 300, message: len > 300 ? '长度充足' : '正文偏短' }],
+    };
+  }
+
+  optimizeGeo(contentId: string) {
+    const c = this.getContent(contentId);
+    getDb()
+      .update(schema.growthContents)
+      .set({ geoVersion: `${c.content || ''}\n\n<!-- GEO optimized -->`, updatedAt: nowIso() })
+      .where(eq(schema.growthContents.id, contentId))
+      .run();
+    return this.getContent(contentId);
+  }
+
+  optimizeSeoMeta(contentId: string) {
+    const c = this.getContent(contentId);
+    getDb()
+      .update(schema.growthContents)
+      .set({
+        metaTitle: c.meta_title || c.title,
+        metaDescription: c.meta_description || c.excerpt || c.title,
+        updatedAt: nowIso(),
+      })
+      .where(eq(schema.growthContents.id, contentId))
+      .run();
+    return this.getContent(contentId);
+  }
+}
