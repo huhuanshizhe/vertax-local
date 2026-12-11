@@ -134,3 +134,59 @@ describe('KbService recomputeGroup / source file', () => {
     expect(r.folderPath).toBe('D:/data/up/sub');
   });
 });
+
+/** handleParseJob 未预期异常兜底：回写 failed 后 rethrow，避免假排队。 */
+describe('KbService.handleParseJob 异常兜底', () => {
+  let tmp: TempDbHandle;
+  let svc: KbService;
+  let parser: { parseFile: ReturnType<typeof vi.fn> };
+
+  beforeEach(() => {
+    tmp = prepareTempDb('vertax-kb-parse-err-');
+    seedTaskSettings({ kbEnabled: true });
+    parser = { parseFile: vi.fn(async () => { throw new Error('remote parser down'); }) };
+    const jobs = { cancelByDocumentId: vi.fn(async () => 0), enqueue: vi.fn(async () => ({})) } as unknown as JobsService;
+    const rag = { deleteByDocumentId: vi.fn(), upsertChunk: vi.fn(async () => 0) } as unknown as RagService;
+    svc = new KbService(jobs, parser as unknown as RemoteParserClient, rag);
+  });
+
+  afterEach(() => cleanupTempDb(tmp));
+
+  const insertDoc = (over: Partial<Record<string, unknown>> = {}) => {
+    const now = nowIso();
+    const id = 'doc-' + Math.random().toString(36).slice(2, 10);
+    getDb()
+      .insert(schema.kbDocuments)
+      .values({
+        id,
+        title: '资料',
+        fileName: 'a.pdf',
+        uploadStatus: 'ready',
+        parseStatus: 'queued',
+        summarizeStatus: 'pending',
+        mergeStatus: 'pending',
+        status: 'processing',
+        progress: 0,
+        sourceType: 'file',
+        sourceFilePath: 'D:/data/up/a.pdf',
+        isDuplicateUpload: false,
+        evidenceStatus: 'untracked',
+        evidenceCount: 0,
+        chunkCount: 0,
+        createdAt: now,
+        updatedAt: now,
+        ...over,
+      })
+      .run();
+    return id;
+  };
+
+  it('parser 抛错时回写 failed/errorMessage 并 rethrow', async () => {
+    const id = insertDoc();
+    await expect(svc.handleParseJob(id)).rejects.toThrow('remote parser down');
+    const row = getDb().select().from(schema.kbDocuments).where(eq(schema.kbDocuments.id, id)).get();
+    expect(row?.parseStatus).toBe('failed');
+    expect(row?.status).toBe('failed');
+    expect(row?.errorMessage).toContain('remote parser down');
+  });
+});

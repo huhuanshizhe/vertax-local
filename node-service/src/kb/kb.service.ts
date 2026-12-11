@@ -465,6 +465,7 @@ export class KbService {
       .where(eq(schema.kbDocuments.id, documentId))
       .run();
 
+    try {
     let text = row.contentText || '';
     let titlePatch: string | null = null;
     if (!text && row.sourceType === 'web_page' && row.sourceUri) {
@@ -566,7 +567,17 @@ export class KbService {
       { documentId },
       { jobId: `kb-evidence-${documentId}-${Date.now()}` },
     );
-    return { success: true, chunks: chunks.length };
+      return { success: true, chunks: chunks.length };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(`parse job failed ${documentId}: ${message}`);
+      db.update(schema.kbDocuments)
+        .set({ parseStatus: 'failed', status: 'failed', errorMessage: message.slice(0, 2000), updatedAt: nowIso() })
+        .where(eq(schema.kbDocuments.id, documentId))
+        .run();
+      if (row.groupId) this.recomputeGroup(row.groupId);
+      throw err;
+    }
   }
 
   async enqueueEvidence(documentId: string) {

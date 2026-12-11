@@ -1,0 +1,8 @@
+# portable/ 只入库「根目录下的脚本/文档」和 lib/（sqlite-vec 等我们自管的扩展）。
+# 其余 node/redis/ffmpeg/python 均为第三方便携二进制，体积大、版本来回变，
+# 由 init-portable.sh 按需下载补齐，不进 git。新增应用目录无需单独放 .gitignore。
+/*
+!/.gitignore
+!/*.md
+!/*.bat
+!/lib/

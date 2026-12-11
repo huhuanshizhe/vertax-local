@@ -1,10 +1,12 @@
 # Portable Python deps for workspace/skills only (not a FastAPI/backend stack).
 # Install:
-#   portable\python-init-requirements.bat
+#   ./init-portable-python.sh            (recommended; --force 清环境重装)
 #   or: portable\python\python.exe -m uv pip install -r requirements.txt
 #
+# 顶层包钉到当前实测验证版本，避免 --force 重装时跨大版本漂移；
+# 传递依赖（aiohttp/httpx/cryptography/numpy 等）由 uv 按依赖树自动解析，不必列出。
 # Per-skill pins also live under workspace/skills/*/scripts/requirements.txt
 
-requests>=2.31,<3
-dashscope>=1.20
-opencv-python-headless>=4.8.0
+requests==2.34.2
+dashscope==1.27.7
+opencv-python-headless==5.0.0.93

@@ -4,22 +4,35 @@ import { JOB_NAMES, isQueueDisabled } from '../queue.constants.js';
 
 type FakeJob = { name: string; data: Record<string, unknown>; remove: () => Promise<void> };
 
-function makeQueue(waiting: FakeJob[] = [], delayed: FakeJob[] = []) {
+function makeQueue(
+  waiting: FakeJob[] = [],
+  delayed: FakeJob[] = [],
+  failed: FakeJob[] = [],
+  completed: FakeJob[] = [],
+) {
   const removed: FakeJob[] = [];
   return {
     waiting,
     delayed,
+    failed,
+    completed,
     removed,
     add: vi.fn(async () => ({ id: 'job-1' })),
     obliterate: vi.fn(async () => {}),
     drain: vi.fn(async () => {}),
     getWaiting: async () => waiting,
     getDelayed: async () => delayed,
+    getFailed: async () => failed,
+    getCompleted: async () => completed,
   };
 }
 
 function job(name: string, documentId: string): FakeJob {
   return { name, data: { documentId }, remove: vi.fn(async () => {}) };
+}
+
+function failingJob(name: string, documentId: string): FakeJob {
+  return { name, data: { documentId }, remove: vi.fn(async () => { throw new Error('boom'); }) };
 }
 
 afterEach(() => {
@@ -106,6 +119,32 @@ describe('JobsService', () => {
       const svc = new JobsService(q as never);
       expect(await svc.cancelByDocumentId('target')).toBe(0);
       expect(j.remove).not.toHaveBeenCalled();
+    });
+
+    it('同时清理 failed/completed 历史账本中的匹配 KB 任务', async () => {
+      const failed = job(JOB_NAMES.KB_PARSE, 'target');
+      const done = job(JOB_NAMES.KB_EVIDENCE, 'target');
+      const q = makeQueue([], [], [failed], [done]);
+      const svc = new JobsService(q as never);
+      const removed = await svc.cancelByDocumentId('target');
+      expect(removed).toBe(2);
+      expect(failed.remove).toHaveBeenCalledTimes(1);
+      expect(done.remove).toHaveBeenCalledTimes(1);
+    });
+
+    it('failed/completed 清理失败仅告警，不抛错、不阻塞删除', async () => {
+      const failed = failingJob(JOB_NAMES.KB_PARSE, 'target');
+      const done = failingJob(JOB_NAMES.KB_EVIDENCE, 'target');
+      const q = makeQueue([], [], [failed], [done]);
+      const svc = new JobsService(q as never);
+      await expect(svc.cancelByDocumentId('target')).resolves.toBe(0);
+    });
+
+    it('waiting/delayed 活任务清理失败时抛错中止', async () => {
+      const live = failingJob(JOB_NAMES.KB_PARSE, 'target');
+      const q = makeQueue([live]);
+      const svc = new JobsService(q as never);
+      await expect(svc.cancelByDocumentId('target')).rejects.toThrow('boom');
     });
   });
 

@@ -192,6 +192,7 @@ pyproject.toml
 *.db-shm
 *.db-wal
 *.backup
+.migration-legacy-backup/
 
 
 node-service/dist

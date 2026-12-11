@@ -67,6 +67,10 @@ export class RagService implements OnModuleInit {
           text_embedding BLOB
         );
       `);
+      // 历史版本曾用触发器自动把 text_embedding 写入 vec0 表（列名 text_embedding），
+      // 现改为 upsertChunk 手动写 embedding 列；旧库残留的触发器会导致 INSERT 时报
+      // "table kb_embeddings_vec has no column named text_embedding"，启动时清理。
+      sqlite.exec('DROP TRIGGER IF EXISTS kb_embeddings_embed_text');
       sqlite.exec(
         `CREATE VIRTUAL TABLE IF NOT EXISTS ${FTS_TABLE} USING fts5(content, tokenize='trigram');`,
       );
