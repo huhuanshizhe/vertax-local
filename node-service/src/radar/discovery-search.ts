@@ -1,9 +1,10 @@
 import { Logger } from '@nestjs/common';
 import { isProviderQuotaOrBillingError, logSearchProviderFailure } from '../common/provider-errors.js';
+import { exaSearchRaw } from '../common/exa-client.js';
+import { tavilySearchRaw } from '../common/tavily-client.js';
 import { composeLocalSearchQuery } from './discovery-keywords.js';
 
 const logger = new Logger('RadarDiscoverySearch');
-const DISCOVERY_SEARCH_TIMEOUT_MS = 12_000;
 
 export type SearchResultItem = {
   source: string;
@@ -12,47 +13,15 @@ export type SearchResultItem = {
   snippet?: string | null;
 };
 
-async function requestJson(
-  url: string,
-  opts: { method?: string; headers?: Record<string, string>; body?: unknown },
-): Promise<Record<string, unknown>> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), DISCOVERY_SEARCH_TIMEOUT_MS);
-  try {
-    const res = await fetch(url, {
-      method: opts.method || 'GET',
-      headers: opts.headers,
-      body: opts.body != null ? JSON.stringify(opts.body) : undefined,
-      signal: controller.signal,
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw new Error(`HTTP ${res.status}: ${text.slice(0, 200)}`);
-    }
-    return (await res.json()) as Record<string, unknown>;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export async function searchExa(query: string): Promise<SearchResultItem[]> {
-  const apiKey = (process.env.EXA_API_KEY || '').trim();
-  if (!apiKey) return [];
   try {
-    const data = await requestJson('https://api.exa.ai/search', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-      body: {
-        query,
-        numResults: 6,
-        type: 'auto',
-        contents: { text: { maxCharacters: 1200 } },
-      },
+    const results = await exaSearchRaw({
+      query,
+      numResults: 6,
+      type: 'auto',
+      maxCharacters: 1200,
     });
-    const results = data.results;
-    if (!Array.isArray(results)) return [];
     return results
-      .filter((item): item is Record<string, unknown> => item != null && typeof item === 'object')
       .filter((item) => item.url)
       .slice(0, 6)
       .map((item) => ({
@@ -71,25 +40,9 @@ export async function searchExa(query: string): Promise<SearchResultItem[]> {
 }
 
 export async function searchTavily(query: string): Promise<SearchResultItem[]> {
-  const apiKey = (process.env.TAVILY_API_KEY || '').trim();
-  if (!apiKey) return [];
   try {
-    const data = await requestJson('https://api.tavily.com/search', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: {
-        query,
-        max_results: 8,
-        search_depth: 'advanced',
-      },
-    });
-    const results = data.results;
-    if (!Array.isArray(results)) return [];
+    const results = await tavilySearchRaw({ query, maxResults: 8 });
     return results
-      .filter((item): item is Record<string, unknown> => item != null && typeof item === 'object')
       .filter((item) => item.url)
       .slice(0, 8)
       .map((item) => ({

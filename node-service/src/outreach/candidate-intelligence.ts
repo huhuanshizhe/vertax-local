@@ -1,6 +1,8 @@
 import { Logger } from '@nestjs/common';
 import { chatJsonSchema, type JsonSchemaSpec } from '../agent/llm.js';
 import { parseJson } from '../common/json.js';
+import { exaSearchRaw } from '../common/exa-client.js';
+import { tavilySearchRaw } from '../common/tavily-client.js';
 import { isProviderQuotaOrBillingError, logSearchProviderFailure } from '../common/provider-errors.js';
 import { buildCandidateIdentity } from '../radar/candidate-identity.js';
 import type { schema } from '../db/index.js';
@@ -284,25 +286,17 @@ async function searchTedOpportunitiesByCompanyName(companyName: string): Promise
   return items;
 }
 
-async function searchExaOpportunities(query: string): Promise<Array<Record<string, unknown>>> {
-  const apiKey = (process.env.EXA_API_KEY || '').trim();
-  if (!apiKey) return [];
-  const payload = await requestJson('https://api.exa.ai/search', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-    body: {
-      query,
-      numResults: 10,
-      type: 'neural',
-      useAutoprompt: true,
-      contents: { text: { maxCharacters: 500 } },
-    },
+export async function searchExaOpportunities(query: string): Promise<Array<Record<string, unknown>>> {
+  const results = await exaSearchRaw({
+    query,
+    numResults: 10,
+    type: 'neural',
+    useAutoprompt: true,
+    maxCharacters: 500,
     timeoutMs: OPPORTUNITY_SEARCH_TIMEOUT_MS,
   });
-  const results = payload.results;
-  if (!Array.isArray(results)) return [];
   return results
-    .filter((item): item is Record<string, unknown> => item != null && typeof item === 'object')
+    .filter((item) => item != null)
     .map((item) => ({
       title: item.title,
       sourceUrl: item.url,
@@ -311,26 +305,14 @@ async function searchExaOpportunities(query: string): Promise<Array<Record<strin
     }));
 }
 
-async function searchTavilyResults(
+export async function searchTavilyResults(
   query: string,
   timeoutMs = OPPORTUNITY_SEARCH_TIMEOUT_MS,
 ): Promise<Array<Record<string, unknown>>> {
-  const apiKey = (process.env.TAVILY_API_KEY || '').trim();
-  if (!apiKey) return [];
   try {
-    const payload = await requestJson('https://api.tavily.com/search', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: { query, max_results: 10, search_depth: 'advanced' },
-      timeoutMs,
-    });
-    const results = payload.results;
-    if (!Array.isArray(results)) return [];
+    const results = await tavilySearchRaw({ query, maxResults: 10, timeoutMs });
     return results
-      .filter((item): item is Record<string, unknown> => item != null && typeof item === 'object')
+      .filter((item) => item != null)
       .map((item) => ({
         title: item.title,
         sourceUrl: item.url,

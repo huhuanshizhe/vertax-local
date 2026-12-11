@@ -176,6 +176,25 @@ Do not commit `.env.local` or secrets.
 
 ---
 
+## Testing（后端 node-service）
+
+框架：单测/集成 **Vitest**；浏览器 e2e 用 **Playwright**（独立、本轮不补不跑）。详见 `TEST_MATRIX.md`。
+
+- **邻接 tests**：测试放 `src/<module>/tests/`，`*.spec.ts`（单/集成）、`*.api.spec.ts`（supertest HTTP）。新增模块/入口必须同步建邻接 `tests/` 并登记矩阵，至少 1 个真实入口测试。
+- **改行为同变更改测**；缺陷修复先补失败用例。少 mock、测真入口：仅 mock 真实 LLM / 外网 API / 浏览器 / 最终发帖；DB 用 `src/common/testing` 的临时隔离 SQLite。
+- **HTTP 集成**：`createTestApp()` 进程内 supertest 打 `createApp()`，不监听端口；`app.ts` 装配、`main.ts` 只 listen。
+- **本地最小证据**：宣称完成/推送前只跑与改动相关的 focused 用例（`npx vitest run src/<module>/tests/xxx.spec.ts`），**禁止默认全仓测试**；全量矩阵交 CI。
+- 覆盖率目标 90%+（分模块分层，见矩阵），`npx vitest run --coverage` 仅自查/CI。
+- hook 只做 lint/typecheck，不跑全量测试。
+
+**推送前最小检查清单**：
+1. `npm --prefix node-service run build`（tsc 类型通过）
+2. 跑本次改动对应的 focused spec（`npx vitest run <相关文件>`）
+3. 新增模块/入口已建邻接 tests 并登记 TEST_MATRIX.md
+4. 不跑全仓、不触发真实对外发帖
+
+---
+
 ## Commands
 
 ```bash

@@ -2,6 +2,8 @@ import { Logger } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { chatJsonSchema, type JsonSchemaSpec } from '../agent/llm.js';
 import { nowIso, parseJson, toJson } from '../common/json.js';
+import { exaSearchRaw, getExaApiKey } from '../common/exa-client.js';
+import { tavilySearchRaw, getTavilyApiKey } from '../common/tavily-client.js';
 import { logSearchProviderFailure } from '../common/provider-errors.js';
 import { getDb, schema } from '../db/index.js';
 import {
@@ -252,13 +254,12 @@ async function requestJson(
   }
 }
 
-async function searchContactsWithExa(
+export async function searchContactsWithExa(
   companyName: string,
   roles: string[],
   companyDomain: string | null,
 ): Promise<ContactCandidate[]> {
-  const apiKey = (process.env.EXA_API_KEY || '').trim();
-  if (!apiKey) throw new Error('EXA_API_KEY is not configured');
+  if (!getExaApiKey()) throw new Error('EXA_API_KEY is not configured');
 
   const collected: ContactCandidate[] = [];
   let succeeded = 0;
@@ -269,18 +270,14 @@ async function searchContactsWithExa(
 
   for (const [role, query] of queries) {
     try {
-      const payload = await requestJson('https://api.exa.ai/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-        body: {
-          query,
-          numResults: 5,
-          type: 'neural',
-          useAutoprompt: true,
-          contents: { text: { maxCharacters: 1000 } },
-        },
+      const results = await exaSearchRaw({
+        query,
+        numResults: 5,
+        type: 'neural',
+        useAutoprompt: true,
+        maxCharacters: 1000,
+        onMissingKey: 'throw',
       });
-      const results = Array.isArray(payload.results) ? payload.results : [];
       for (const item of results) {
         if (!item || typeof item !== 'object') continue;
         collected.push({ ...(item as ContactCandidate), _role: role });
@@ -306,8 +303,7 @@ async function searchContactsWithTavily(
   roles: string[],
   companyDomain: string | null,
 ): Promise<ContactCandidate[]> {
-  const apiKey = (process.env.TAVILY_API_KEY || '').trim();
-  if (!apiKey) throw new Error('TAVILY_API_KEY is not configured');
+  if (!getTavilyApiKey()) throw new Error('TAVILY_API_KEY is not configured');
 
   const collected: ContactCandidate[] = [];
   let succeeded = 0;
@@ -318,15 +314,11 @@ async function searchContactsWithTavily(
 
   for (const [role, query] of queries) {
     try {
-      const payload = await requestJson('https://api.tavily.com/search', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: { query, max_results: 5, search_depth: 'advanced' },
+      const results = await tavilySearchRaw({
+        query,
+        maxResults: 5,
+        onMissingKey: 'throw',
       });
-      const results = Array.isArray(payload.results) ? payload.results : [];
       for (const item of results) {
         if (!item || typeof item !== 'object') continue;
         const row = item as ContactCandidate;

@@ -260,7 +260,7 @@ function buildTenantInfo(stats: DashboardStats, profileContent: ProfileContent |
   };
 }
 
-function buildPendingActions(stats: DashboardStats): Action[] {
+export function buildPendingActions(stats: DashboardStats): Action[] {
   const actions: Action[] = [];
 
   if (stats.failedPosts > 0) {
@@ -377,7 +377,7 @@ function buildPendingActions(stats: DashboardStats): Action[] {
   return actions.slice(0, 6);
 }
 
-function buildJourneyStage(stats: DashboardStats, tenantInfo: TenantInfo, actions: Action[]) {
+export function buildJourneyStage(stats: DashboardStats, tenantInfo: TenantInfo, actions: Action[]) {
   const knowledge = stats.knowledgeCompleteness;
   const highIntent = stats.highIntentLeads;
 
@@ -454,7 +454,7 @@ function buildCapabilityRows(stats: DashboardStats) {
   ];
 }
 
-function buildMetrics(stats: DashboardStats, actions: Action[]) {
+export function buildMetrics(stats: DashboardStats, actions: Action[]) {
   const knowledge = stats.knowledgeCompleteness;
   const highIntent = stats.highIntentLeads;
   const pendingContents = stats.pendingContents;
@@ -560,7 +560,7 @@ function buildWorkbenchRows(stats: DashboardStats, tenantInfo: TenantInfo, actio
   ];
 }
 
-function buildRulesBriefing(stats: DashboardStats, tenantInfo: TenantInfo, actions: Action[]) {
+export function buildRulesBriefing(stats: DashboardStats, tenantInfo: TenantInfo, actions: Action[]) {
   const highlights: string[] = [];
   const recommendations: string[] = [];
   const companyName = tenantInfo.companyName || '企业';

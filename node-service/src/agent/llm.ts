@@ -93,6 +93,56 @@ export function messageContentToText(content: unknown): string {
   return content == null ? '' : String(content);
 }
 
+// ── 全局 LLM 末端请求真跑 / mock 开关 ──────────────────────────────────────
+// 测试可全局决定：真发消耗 token，或仅把最末端 HTTP 请求替换成最小 mock，
+// 上层 DB 读取、prompt 组装、解析、落库逻辑照常执行。
+let llmMockEnabled = false;
+
+/** 运行时切换 LLM mock：true=短路不发请求，false=真发。优先级低于 env 自动判定。 */
+export function setLlmMockMode(enabled: boolean): void {
+  llmMockEnabled = enabled;
+}
+
+/** 是否处于 LLM mock 模式：运行时开关 或 env LLM_MOCK=1/true。 */
+export function isLlmMockMode(): boolean {
+  return (
+    llmMockEnabled ||
+    process.env.LLM_MOCK === '1' ||
+    process.env.LLM_MOCK === 'true'
+  );
+}
+
+function mockValueFromSchema(schema: unknown): unknown {
+  if (!schema || typeof schema !== 'object') return {};
+  const s = schema as Record<string, unknown>;
+  switch (s.type) {
+    case 'string':
+      return '';
+    case 'number':
+    case 'integer':
+      return 0;
+    case 'boolean':
+      return false;
+    case 'array':
+      return [];
+    case 'object': {
+      const props = (s.properties || {}) as Record<string, unknown>;
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(props)) {
+        out[k] = mockValueFromSchema(v);
+      }
+      return out;
+    }
+    default:
+      return {};
+  }
+}
+
+/** 按 json_schema 生成最小合法占位对象（空串/0/false/[]），仅让流程走通。 */
+function buildMockJson(spec: JsonSchemaSpec): Record<string, unknown> {
+  return (mockValueFromSchema(spec.schema) as Record<string, unknown>) || {};
+}
+
 export function createChatModel(opts?: {
   thinking?: boolean;
   temperature?: number;
@@ -126,6 +176,7 @@ export async function chatText(opts: {
   maxTokens?: number;
   model?: string;
 }): Promise<string> {
+  if (isLlmMockMode()) return `[MOCK_LLM] ${(opts.user || '').slice(0, 60)}`.trim();
   const model = createChatModel({
     thinking: false,
     temperature: opts.temperature ?? 0.3,
@@ -153,6 +204,7 @@ export async function chatJsonSchema<T = Record<string, unknown>>(opts: {
   maxTokens?: number;
   model?: string;
 }): Promise<T> {
+  if (isLlmMockMode()) return buildMockJson(opts.schema) as T;
   const model = createChatModel({
     thinking: false,
     temperature: opts.temperature ?? 0.1,
@@ -200,6 +252,7 @@ export async function chatWithVision(opts: {
   question: string;
   imagePaths: string[];
 }): Promise<string> {
+  if (isLlmMockMode()) return '[MOCK_VISION]';
   const env = readLlmEnv();
   const content: Array<Record<string, unknown>> = [{ type: 'text', text: opts.question }];
   for (const p of opts.imagePaths) {
@@ -260,6 +313,7 @@ export async function chatWithVision(opts: {
 
 /** DashScope-compatible embeddings (kb + agent RAG). */
 export async function embedTexts(texts: string[]): Promise<number[][]> {
+  if (isLlmMockMode()) return texts.map(() => new Array(8).fill(0));
   if (!texts.length) return [];
   const env = readLlmEnv();
   const model = (process.env.EMBEDDING_MODEL || 'qwen3.7-text-embedding-flash').trim();

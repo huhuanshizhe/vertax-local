@@ -2,6 +2,7 @@
  * SEO/GEO 四步同步流水线（对齐 Python growth/seo_geo_pipeline.py）。
  */
 import { chatJsonSchema, chatText, readLlmEnv, type JsonSchemaSpec } from '../agent/llm.js';
+import { exaSearchRaw } from '../common/exa-client.js';
 
 export type ContentFramework = 'A' | 'B' | 'C' | 'D';
 
@@ -165,28 +166,18 @@ const STEP3_SYSTEM = `You are a senior B2B content writer for Chinese exporters 
 Writing standards: professional English, factual, 1500-2000 words, 3-5 sentences per paragraph.
 BANNED WORDS: ${BANNED_WORDS.join(', ')}`;
 
-type ExaHit = { title: string; url: string; snippet: string };
+export type ExaHit = { title: string; url: string; snippet: string };
 
-async function searchExaHits(query: string, numResults = 8): Promise<ExaHit[]> {
-  const apiKey = (process.env.EXA_API_KEY || '').trim();
-  if (!apiKey) return [];
+export async function searchExaHits(query: string, numResults = 8): Promise<ExaHit[]> {
   try {
-    const res = await fetch('https://api.exa.ai/search', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-      body: JSON.stringify({
-        query,
-        numResults,
-        type: 'auto',
-        contents: { text: { maxCharacters: 1200 } },
-      }),
-      signal: AbortSignal.timeout(30_000),
+    const results = await exaSearchRaw({
+      query,
+      numResults,
+      type: 'auto',
+      maxCharacters: 1200,
+      timeoutMs: 30_000,
     });
-    if (!res.ok) return [];
-    const data = (await res.json()) as { results?: unknown[] };
-    if (!Array.isArray(data.results)) return [];
-    return data.results
-      .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
+    return results
       .filter((item) => item.url)
       .map((item) => ({
         title: String(item.title || ''),
@@ -198,7 +189,7 @@ async function searchExaHits(query: string, numResults = 8): Promise<ExaHit[]> {
   }
 }
 
-async function mergeSerpResults(primaryKeyword: string, questionBased: string[]): Promise<ExaHit[]> {
+export async function mergeSerpResults(primaryKeyword: string, questionBased: string[]): Promise<ExaHit[]> {
   const queries = [primaryKeyword.trim()];
   for (const question of questionBased.slice(0, 2)) {
     const cleaned = String(question).trim();
@@ -218,7 +209,7 @@ async function mergeSerpResults(primaryKeyword: string, questionBased: string[])
   return merged;
 }
 
-function formatExaForLlm(results: ExaHit[]): string {
+export function formatExaForLlm(results: ExaHit[]): string {
   if (!results.length) {
     return '(Exa unavailable or empty; infer SERP patterns from keyword knowledge)';
   }

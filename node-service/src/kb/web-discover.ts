@@ -147,7 +147,7 @@ export function deriveTitleFromUrl(url: string): string {
   }
 }
 
-function shouldIncludeUrl(url: string, rootHostname: string): boolean {
+export function shouldIncludeUrl(url: string, rootHostname: string): boolean {
   try {
     const parsed = new URL(url);
     if (canonicalHostname(parsed.hostname) !== rootHostname) return false;
@@ -162,7 +162,7 @@ function shouldIncludeUrl(url: string, rootHostname: string): boolean {
   }
 }
 
-function filterUrls(urls: string[], rootHostname: string): string[] {
+export function filterUrls(urls: string[], rootHostname: string): string[] {
   const filtered: string[] = [];
   const seen = new Set<string>();
   for (const item of urls) {
@@ -180,7 +180,7 @@ function filterUrls(urls: string[], rootHostname: string): string[] {
   return filtered;
 }
 
-function extractLocTags(xml: string): string[] {
+export function extractLocTags(xml: string): string[] {
   const out: string[] = [];
   const re = /<loc[^>]*>\s*([^<]+)\s*<\/loc>/gi;
   let m: RegExpExecArray | null;
@@ -239,7 +239,7 @@ async function parseSitemap(rootUrl: string): Promise<string[]> {
   return [...new Set(urls)];
 }
 
-function extractPageLinks(html: string, pageUrl: string, rootHostname: string): string[] {
+export function extractPageLinks(html: string, pageUrl: string, rootHostname: string): string[] {
   const links: string[] = [];
   const re = /<a\b[^>]*\bhref\s*=\s*["']([^"']+)["']/gi;
   let m: RegExpExecArray | null;
