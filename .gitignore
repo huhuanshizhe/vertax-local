@@ -185,9 +185,6 @@ portable/*
 workspace/*
 !workspace/skills
 
-uv.lock
-.python-version
-pyproject.toml
 *.db
 *.db-shm
 *.db-wal
